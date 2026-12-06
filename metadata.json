@@ -1,0 +1,6 @@
+{
+  "name": "MoPlaSc",
+  "description": "Personal and household finance platform with multi-account tracking, budgets, savings goals, cash-flow forecasts, debt tracking, and AI guidance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
