@@ -67,6 +67,7 @@ export const BudgetsView: React.FC<BudgetsViewProps> = ({
   const [monthlyLimit, setMonthlyLimit] = useState('0');
   const [scope, setScope] = useState<RecordScope>('personal');
   const [saving, setSaving] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [confirmDeleteCat, setConfirmDeleteCat] = useState<Category | null>(null);
   const [deletingCat, setDeletingCat] = useState(false);
 
@@ -114,6 +115,7 @@ export const BudgetsView: React.FC<BudgetsViewProps> = ({
   }, [expenseCategories, spendByCategory]);
 
   const openCreate = () => {
+    setLocalError(null);
     setEditing(null);
     setName('');
     setType('expense');
@@ -124,6 +126,7 @@ export const BudgetsView: React.FC<BudgetsViewProps> = ({
   };
 
   const openEdit = (cat: Category) => {
+    setLocalError(null);
     setEditing(cat);
     setName(cat.name);
     setType(cat.type);
@@ -137,6 +140,7 @@ export const BudgetsView: React.FC<BudgetsViewProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setLocalError(null);
     try {
       if (editing) {
         await onUpdateCategory(editing.id, {
@@ -155,6 +159,8 @@ export const BudgetsView: React.FC<BudgetsViewProps> = ({
         });
       }
       setModalOpen(false);
+    } catch (err: unknown) {
+      setLocalError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setSaving(false);
     }
@@ -415,10 +421,22 @@ export const BudgetsView: React.FC<BudgetsViewProps> = ({
             </div>
           </div>
 
+          {localError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {localError}
+            </div>
+          )}
+
           <div className="flex items-center justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setModalOpen(false)}
+              onClick={() => {
+                setLocalError(null);
+                setModalOpen(false);
+              }}
               className={secondaryBtnClassName}
             >
               {dict.common.cancel}
@@ -442,6 +460,8 @@ export const BudgetsView: React.FC<BudgetsViewProps> = ({
           setDeletingCat(true);
           try {
             await onDeleteCategory(confirmDeleteCat.id);
+            setConfirmDeleteCat(null);
+          } catch {
             setConfirmDeleteCat(null);
           } finally {
             setDeletingCat(false);

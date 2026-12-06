@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
@@ -10,81 +10,126 @@ import {
 } from '../lib/encryption';
 import { WorkspaceData } from '../types/finance';
 
-const ACTIVE_WS_KEY = 'moplasc_active_workspace_id';
+const ACTIVE_WS_PREFIX = 'moplasc_active_workspace_id_';
+
+function readActiveWorkspaceId(uid?: string): number | null {
+  if (!uid) return null;
+  try {
+    const saved = localStorage.getItem(`${ACTIVE_WS_PREFIX}${uid}`);
+    const parsed = Number(saved);
+    return saved && Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 export function useWorkspace() {
   const { user, getIdToken, sessionCurrency } = useAuth();
   const { setPreference } = useTheme();
   const { syncProfileLanguage } = useLanguage();
-  const [activeHouseholdId, setActiveHouseholdIdState] = useState<number | null>(() => {
-    const saved = localStorage.getItem(ACTIVE_WS_KEY);
-    return saved && Number.isInteger(Number(saved)) ? Number(saved) : null;
-  });
+  const currentUid = user?.uid ?? null;
+  const [activeHouseholdId, setActiveHouseholdIdState] = useState<number | null>(() =>
+    readActiveWorkspaceId(currentUid ?? undefined)
+  );
   const [data, setData] = useState<WorkspaceData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [vaultLocked, setVaultLocked] = useState(false);
+  const refreshSeqRef = useRef(0);
 
-  const setActiveHouseholdId = useCallback((id: number) => {
-    setActiveHouseholdIdState(id);
-    localStorage.setItem(ACTIVE_WS_KEY, String(id));
-  }, []);
-
-  const refresh = useCallback(async (overrideHouseholdId?: number) => {
-    if (!user) {
-      setData(null);
-      setLoading(false);
-      return;
-    }
-
-    const targetWsId = overrideHouseholdId ?? activeHouseholdId;
+  useEffect(() => {
+    refreshSeqRef.current += 1;
+    setData(null);
     setError(null);
-    const unlocked = isVaultUnlocked(user.uid);
-    setVaultLocked(!unlocked);
+    setVaultLocked(false);
+    setActiveHouseholdIdState(readActiveWorkspaceId(currentUid ?? undefined));
+  }, [currentUid]);
 
-    if (!unlocked) {
-      setLoading(false);
-      return;
-    }
-
-    try {
-      const cached = await loadEncryptedVault<WorkspaceData>(user.uid);
-      if (cached && (!targetWsId || cached.household?.id === targetWsId)) {
-        setData(cached);
-      }
-    } catch {
-      // Ignore stale local cache
-    }
-
-    try {
-      const fresh = await apiRequest<WorkspaceData>(
-        '/api/workspace',
-        getIdToken,
-        {},
-        targetWsId
-      );
-      setData(fresh);
-      if (fresh.household?.id && fresh.household.id !== activeHouseholdId) {
-        setActiveHouseholdId(fresh.household.id);
-      }
-      if (fresh.profile?.language) {
-        syncProfileLanguage(fresh.profile.language);
-      }
-      if (fresh.profile?.themePreference) {
-        const savedLocal = localStorage.getItem('moplasc_theme_pref');
-        if (!savedLocal) {
-          setPreference(fresh.profile.themePreference);
+  const setActiveHouseholdId = useCallback(
+    (id: number) => {
+      setActiveHouseholdIdState(id);
+      if (currentUid) {
+        try {
+          localStorage.setItem(`${ACTIVE_WS_PREFIX}${currentUid}`, String(id));
+        } catch {
+          // Ignore storage unavailability
         }
       }
-      if (fresh.profile?.vaultEncryptionEnabled !== false) {
-        await encryptAndStoreVault(user.uid, fresh);
+    },
+    [currentUid]
+  );
+
+  const refresh = useCallback(
+    async (overrideHouseholdId?: number) => {
+      const seq = ++refreshSeqRef.current;
+      if (!user) {
+        setData(null);
+        setError(null);
+        setVaultLocked(false);
+        setLoading(false);
+        return;
       }
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to load workspace.');
-    } finally {
-      setLoading(false);
-    }
-  }, [user, getIdToken, setPreference, syncProfileLanguage, activeHouseholdId, setActiveHouseholdId]);
+
+      const uid = user.uid;
+      const targetWsId =
+        overrideHouseholdId ?? activeHouseholdId ?? readActiveWorkspaceId(uid);
+      setError(null);
+      const unlocked = isVaultUnlocked(uid);
+      setVaultLocked(!unlocked);
+
+      if (!unlocked) {
+        setLoading(false);
+        return;
+      }
+
+      try {
+        const cached = await loadEncryptedVault<WorkspaceData>(uid);
+        if (
+          seq === refreshSeqRef.current &&
+          cached &&
+          (!targetWsId || cached.household?.id === targetWsId)
+        ) {
+          setData(cached);
+        }
+      } catch {
+        // Ignore stale local cache
+      }
+
+      try {
+        const fresh = await apiRequest<WorkspaceData>(
+          '/api/workspace',
+          getIdToken,
+          {},
+          targetWsId
+        );
+        if (seq !== refreshSeqRef.current) return;
+        setData(fresh);
+        if (fresh.household?.id && fresh.household.id !== activeHouseholdId) {
+          setActiveHouseholdId(fresh.household.id);
+        }
+        if (fresh.profile?.language) {
+          syncProfileLanguage(fresh.profile.language);
+        }
+        if (fresh.profile?.themePreference) {
+          const savedLocal = localStorage.getItem('moplasc_theme_pref');
+          if (!savedLocal) {
+            setPreference(fresh.profile.themePreference);
+          }
+        }
+        if (fresh.profile?.vaultEncryptionEnabled !== false) {
+          await encryptAndStoreVault(uid, fresh);
+        }
+      } catch (err: unknown) {
+        if (seq !== refreshSeqRef.current) return;
+        setError(err instanceof Error ? err.message : 'Unable to load workspace.');
+      } finally {
+        if (seq === refreshSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [user, getIdToken, setPreference, syncProfileLanguage, activeHouseholdId, setActiveHouseholdId]
+  );
 
   useEffect(() => {
     setLoading(true);

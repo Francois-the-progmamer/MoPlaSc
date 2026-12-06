@@ -55,10 +55,16 @@ export const SignInView: React.FC = () => {
     localError ||
     (authErrorCode ? dict.auth.errors[authErrorCode] : null);
 
+  const clearErrors = () => {
+    if (localError) setLocalError(null);
+    if (authErrorCode) clearAuthError();
+  };
+
   const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode);
     setLocalError(null);
     setResetSuccessEmail(null);
+    setConfirmPassword('');
     clearAuthError();
   };
 
@@ -99,14 +105,20 @@ export const SignInView: React.FC = () => {
       return;
     }
 
-    if (password.length < 6) {
-      setLocalError(dict.auth.errors.passwordTooShort);
-      return;
+    if (mode === 'login') {
+      if (!password) {
+        setLocalError(dict.auth.errors.missingPassword);
+        return;
+      }
     }
 
     if (mode === 'signup') {
       if (!fullName.trim()) {
         setLocalError(dict.auth.errors.nameRequired);
+        return;
+      }
+      if (password.length < 6) {
+        setLocalError(dict.auth.errors.passwordTooShort);
         return;
       }
       if (password !== confirmPassword) {
@@ -220,7 +232,7 @@ export const SignInView: React.FC = () => {
         {/* Hero Section + Authentic Auth Panel */}
         <section className="max-w-6xl mx-auto px-4 sm:px-6 pt-10 pb-16 lg:pt-16 lg:pb-20">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
-            <div className="lg:col-span-7 pt-2">
+            <div className="order-2 lg:order-1 lg:col-span-7 pt-2">
               <p className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
                 {dict.common.personalHousehold}
               </p>
@@ -282,7 +294,7 @@ export const SignInView: React.FC = () => {
             </div>
 
             {/* Sign Up / Log In Card */}
-            <div className="lg:col-span-5" ref={authCardRef}>
+            <div className="order-1 lg:order-2 lg:col-span-5" ref={authCardRef}>
               <div className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 sm:p-8 shadow-xs">
                 <div className="flex items-center gap-3">
                   {!logoError ? (
@@ -373,7 +385,10 @@ export const SignInView: React.FC = () => {
                         autoComplete="name"
                         required
                         value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
+                        onChange={(e) => {
+                          setFullName(e.target.value);
+                          clearErrors();
+                        }}
                         placeholder={dict.auth.fullNamePlaceholder}
                         className={inputClassName}
                       />
@@ -394,7 +409,10 @@ export const SignInView: React.FC = () => {
                       autoComplete="email"
                       required
                       value={email}
-                      onChange={(e) => setEmail(e.target.value)}
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        clearErrors();
+                      }}
                       placeholder={dict.auth.emailPlaceholder}
                       className={inputClassName}
                     />
@@ -425,9 +443,12 @@ export const SignInView: React.FC = () => {
                           type={showPassword ? 'text' : 'password'}
                           autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                           required
-                          minLength={6}
+                          minLength={mode === 'signup' ? 6 : undefined}
                           value={password}
-                          onChange={(e) => setPassword(e.target.value)}
+                          onChange={(e) => {
+                            setPassword(e.target.value);
+                            clearErrors();
+                          }}
                           placeholder={dict.auth.passwordPlaceholder}
                           className={`${inputClassName} pr-10`}
                         />
@@ -466,7 +487,10 @@ export const SignInView: React.FC = () => {
                         required
                         minLength={6}
                         value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        onChange={(e) => {
+                          setConfirmPassword(e.target.value);
+                          clearErrors();
+                        }}
                         placeholder={dict.auth.confirmPasswordPlaceholder}
                         className={inputClassName}
                       />
@@ -480,7 +504,9 @@ export const SignInView: React.FC = () => {
                   >
                     <span>
                       {mode === 'reset'
-                        ? dict.auth.sendResetBtn
+                        ? submitting
+                          ? dict.auth.sendingResetBtn
+                          : dict.auth.sendResetBtn
                         : mode === 'signup'
                           ? submitting
                             ? dict.auth.creatingAccountBtn

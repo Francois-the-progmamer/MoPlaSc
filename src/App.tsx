@@ -67,6 +67,7 @@ const MoPlaScWorkspace: React.FC = () => {
   const [newWsCurrency, setNewWsCurrency] = useState('RWF');
   const [newWsTarget, setNewWsTarget] = useState('0');
   const [creatingWs, setCreatingWs] = useState(false);
+  const [newWsError, setNewWsError] = useState<string | null>(null);
 
   const [addAccountSignal, setAddAccountSignal] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -208,6 +209,7 @@ const MoPlaScWorkspace: React.FC = () => {
     e.preventDefault();
     if (!newWsName.trim()) return;
     setCreatingWs(true);
+    setNewWsError(null);
     try {
       const created = await mutate<{ id: number }>('/api/workspaces', 'POST', {
         name: newWsName,
@@ -218,6 +220,8 @@ const MoPlaScWorkspace: React.FC = () => {
       await refresh(created.id);
       setNewWsModalOpen(false);
       setNewWsName('');
+    } catch (err: unknown) {
+      setNewWsError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setCreatingWs(false);
     }
@@ -251,7 +255,10 @@ const MoPlaScWorkspace: React.FC = () => {
         setActiveHouseholdId(id);
         refresh(id);
       }}
-      onOpenNewWorkspace={() => setNewWsModalOpen(true)}
+      onOpenNewWorkspace={() => {
+        setNewWsError(null);
+        setNewWsModalOpen(true);
+      }}
       roleLabel={roleLabel}
       canCreateTx={can('transactions:create')}
       onQuickAddTransaction={() => openNewTxModal('expense')}
@@ -749,7 +756,10 @@ const MoPlaScWorkspace: React.FC = () => {
 
       <Modal
         open={newWsModalOpen}
-        onClose={() => setNewWsModalOpen(false)}
+        onClose={() => {
+          setNewWsError(null);
+          setNewWsModalOpen(false);
+        }}
         title={dict.shell.createWorkspace}
         subtitle={dict.shell.newWorkspaceHint}
       >
@@ -794,10 +804,21 @@ const MoPlaScWorkspace: React.FC = () => {
               />
             </div>
           </div>
+          {newWsError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {newWsError}
+            </div>
+          )}
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setNewWsModalOpen(false)}
+              onClick={() => {
+                setNewWsError(null);
+                setNewWsModalOpen(false);
+              }}
               className={secondaryBtnClassName}
             >
               {dict.common.cancel}

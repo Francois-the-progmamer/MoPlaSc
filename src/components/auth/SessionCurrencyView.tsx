@@ -27,6 +27,7 @@ export const SessionCurrencyView: React.FC<SessionCurrencyViewProps> = ({
   const [selected, setSelected] = useState<SupportedCurrency>(initialCurrency);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [logoError, setLogoError] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -47,12 +48,19 @@ export const SessionCurrencyView: React.FC<SessionCurrencyViewProps> = ({
       <Panel className="w-full max-w-xl p-6 sm:p-8">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <img
-              src="/assets/aistudio/APP_ICON_7ee20eca.png"
-              alt={dict.common.appName}
-              referrerPolicy="no-referrer"
-              className="w-9 h-9 rounded-lg object-cover shrink-0"
-            />
+            {!logoError ? (
+              <img
+                src="/assets/aistudio/APP_ICON_7ee20eca.png"
+                alt={dict.common.appName}
+                referrerPolicy="no-referrer"
+                onError={() => setLogoError(true)}
+                className="w-9 h-9 rounded-lg object-cover shrink-0"
+              />
+            ) : (
+              <div className="w-9 h-9 rounded-lg bg-[#0F2942] dark:bg-emerald-600 text-white font-bold flex items-center justify-center text-sm shrink-0">
+                M
+              </div>
+            )}
             <div className="w-9 h-9 rounded-lg bg-[#0F2942]/10 dark:bg-emerald-500/15 flex items-center justify-center text-[#0F2942] dark:text-emerald-400">
               <Coins className="w-5 h-5" />
             </div>

@@ -79,12 +79,14 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
   const [incomeTarget, setIncomeTarget] = useState(data.household.monthlyIncomeTarget);
   const [savingHousehold, setSavingHousehold] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [householdError, setHouseholdError] = useState<string | null>(null);
 
   useEffect(() => {
     setHouseholdName(data.household.name);
     setBaseCurrency(data.household.baseCurrency);
     setIncomeTarget(data.household.monthlyIncomeTarget);
     setSavedNotice(false);
+    setHouseholdError(null);
   }, [
     data.household.id,
     data.household.name,
@@ -98,6 +100,7 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
   const [memberRole, setMemberRole] = useState<HouseholdRole>('partner');
   const [memberAllowance, setMemberAllowance] = useState('0');
   const [inviting, setInviting] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
 
   const [contribOpen, setContribOpen] = useState(false);
   const [contribTarget, setContribTarget] = useState<
@@ -109,6 +112,7 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
   const [contribDate, setContribDate] = useState(new Date().toISOString().slice(0, 10));
   const [contribNote, setContribNote] = useState('');
   const [recordingContrib, setRecordingContrib] = useState(false);
+  const [contribError, setContribError] = useState<string | null>(null);
   const [confirmDeleteMember, setConfirmDeleteMember] = useState<HouseholdMember | null>(null);
   const [deletingMember, setDeletingMember] = useState(false);
 
@@ -130,6 +134,7 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
     e.preventDefault();
     setSavingHousehold(true);
     setSavedNotice(false);
+    setHouseholdError(null);
     try {
       await onUpdateHousehold({
         name: householdName,
@@ -138,6 +143,8 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
       });
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 3000);
+    } catch (err: unknown) {
+      setHouseholdError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setSavingHousehold(false);
     }
@@ -146,6 +153,7 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     setInviting(true);
+    setInviteError(null);
     try {
       await onAddMember({
         name: memberName,
@@ -157,6 +165,8 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
       setMemberName('');
       setMemberEmail('');
       setMemberAllowance('0');
+    } catch (err: unknown) {
+      setInviteError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setInviting(false);
     }
@@ -165,6 +175,7 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
   const handleContribSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setRecordingContrib(true);
+    setContribError(null);
     try {
       await onRecordContribution({
         targetType: contribTarget,
@@ -177,6 +188,8 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
       setContribOpen(false);
       setContribAmount('');
       setContribNote('');
+    } catch (err: unknown) {
+      setContribError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setRecordingContrib(false);
     }
@@ -210,7 +223,7 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => onRespondInvitation(inv.memberId, true)}
+                    onClick={() => void onRespondInvitation(inv.memberId, true).catch(() => {})}
                     className={`${primaryBtnClassName} inline-flex items-center gap-1.5 text-xs px-3 py-1.5`}
                   >
                     <Check className="w-3.5 h-3.5" />
@@ -218,7 +231,7 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onRespondInvitation(inv.memberId, false)}
+                    onClick={() => void onRespondInvitation(inv.memberId, false).catch(() => {})}
                     className={`${secondaryBtnClassName} inline-flex items-center gap-1.5 text-xs px-3 py-1.5`}
                   >
                     <X className="w-3.5 h-3.5" />
@@ -295,6 +308,15 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
               </div>
             </div>
 
+            {householdError && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+              >
+                {householdError}
+              </div>
+            )}
+
             {canUpdateHousehold && (
               <div className="flex items-center gap-3 pt-2">
                 <button
@@ -327,7 +349,10 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
             {isOwner && (
               <button
                 type="button"
-                onClick={() => setInviteOpen(true)}
+                onClick={() => {
+                  setInviteError(null);
+                  setInviteOpen(true);
+                }}
                 className={`${primaryBtnClassName} inline-flex items-center gap-1.5 text-xs px-3 py-1.5`}
               >
                 <UserPlus className="w-3.5 h-3.5" />
@@ -364,10 +389,10 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
                         aria-label={`${h.roleLabel}: ${member.name}`}
                         value={member.role}
                         onChange={(e) =>
-                          onUpdateMember(member.id, {
+                          void onUpdateMember(member.id, {
                             role: e.target.value as HouseholdRole,
                             monthlyAllowance: Number(member.monthlyAllowance) || 0,
-                          })
+                          }).catch(() => {})
                         }
                         className="px-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200"
                       >
@@ -528,7 +553,10 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
       {/* Invite Modal */}
       <Modal
         open={inviteOpen}
-        onClose={() => setInviteOpen(false)}
+        onClose={() => {
+          setInviteError(null);
+          setInviteOpen(false);
+        }}
         title={h.inviteModalTitle}
         subtitle={h.inviteModalSubtitle}
       >
@@ -583,10 +611,21 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
               />
             </div>
           </div>
+          {inviteError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {inviteError}
+            </div>
+          )}
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setInviteOpen(false)}
+              onClick={() => {
+                setInviteError(null);
+                setInviteOpen(false);
+              }}
               className={secondaryBtnClassName}
             >
               {c.cancel}
@@ -601,7 +640,10 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
       {/* Record Contribution Modal */}
       <Modal
         open={contribOpen}
-        onClose={() => setContribOpen(false)}
+        onClose={() => {
+          setContribError(null);
+          setContribOpen(false);
+        }}
         title={h.recordContribModalTitle}
       >
         <form onSubmit={handleContribSubmit} className="space-y-4">
@@ -699,10 +741,22 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
             />
           </div>
 
+          {contribError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {contribError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setContribOpen(false)}
+              onClick={() => {
+                setContribError(null);
+                setContribOpen(false);
+              }}
               className={secondaryBtnClassName}
             >
               {c.cancel}
@@ -726,6 +780,8 @@ export const HouseholdView: React.FC<HouseholdViewProps> = ({
           setDeletingMember(true);
           try {
             await onDeleteMember(confirmDeleteMember.id);
+            setConfirmDeleteMember(null);
+          } catch {
             setConfirmDeleteMember(null);
           } finally {
             setDeletingMember(false);

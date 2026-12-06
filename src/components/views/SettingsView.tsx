@@ -88,6 +88,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [weeklyDigest, setWeeklyDigest] = useState(data.profile.weeklyDigestEnabled);
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileSaved, setProfileSaved] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
 
   const [newPassphrase, setNewPassphrase] = useState('');
   const [backupPassphrase, setBackupPassphrase] = useState('');
@@ -98,6 +99,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [vaultStatusMsg, setVaultStatusMsg] = useState<string | null>(null);
+  const [vaultError, setVaultError] = useState<string | null>(null);
   const [vaultVersion, setVaultVersion] = useState(0);
 
   useEffect(() => {
@@ -118,6 +120,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     e.preventDefault();
     setSavingProfile(true);
     setProfileSaved(false);
+    setProfileError(null);
     try {
       await onUpdateProfile({
         displayName,
@@ -131,6 +134,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
       setProfileSaved(true);
       setTimeout(() => setProfileSaved(false), 3000);
+    } catch (err: unknown) {
+      setProfileError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setSavingProfile(false);
     }
@@ -139,21 +144,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleSetPassphrase = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || newPassphrase.length < 6) return;
-    await enablePassphraseProtection(user.uid, newPassphrase, data);
-    setNewPassphrase('');
-    setVaultVersion((v) => v + 1);
-    setVaultStatusMsg(dict.settings.passphraseAppliedMsg);
+    setVaultError(null);
+    setVaultStatusMsg(null);
+    try {
+      await enablePassphraseProtection(user.uid, newPassphrase, data);
+      setNewPassphrase('');
+      setVaultVersion((v) => v + 1);
+      setVaultStatusMsg(dict.settings.passphraseAppliedMsg);
+    } catch (err: unknown) {
+      setVaultError(err instanceof Error ? err.message : dict.errors.generic);
+    }
   };
 
   const handleRemovePassphrase = async () => {
     if (!user) return;
-    await disablePassphraseProtection(user.uid, data);
-    setVaultVersion((v) => v + 1);
-    setVaultStatusMsg(dict.settings.revertedDeviceKeyMsg);
+    setVaultError(null);
+    setVaultStatusMsg(null);
+    try {
+      await disablePassphraseProtection(user.uid, data);
+      setVaultVersion((v) => v + 1);
+      setVaultStatusMsg(dict.settings.revertedDeviceKeyMsg);
+    } catch (err: unknown) {
+      setVaultError(err instanceof Error ? err.message : dict.errors.generic);
+    }
   };
 
   const handleClearVault = () => {
     if (!user) return;
+    setVaultError(null);
     clearLocalVault(user.uid);
     setVaultVersion((v) => v + 1);
     setVaultStatusMsg(dict.settings.cacheClearedMsg);
@@ -162,16 +180,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const handleExportEncryptedBackup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!backupPassphrase) return;
-    const blobJson = await createEncryptedBackupBlob(data, backupPassphrase);
-    const blob = new Blob([blobJson], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `moplasc-backup-${new Date().toISOString().slice(0, 10)}.moplasc`;
-    a.click();
-    URL.revokeObjectURL(url);
-    setBackupPassphrase('');
-    setVaultStatusMsg(dict.settings.exportDownloadedMsg);
+    setVaultError(null);
+    setVaultStatusMsg(null);
+    try {
+      const blobJson = await createEncryptedBackupBlob(data, backupPassphrase);
+      const blob = new Blob([blobJson], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `moplasc-backup-${new Date().toISOString().slice(0, 10)}.moplasc`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setBackupPassphrase('');
+      setVaultStatusMsg(dict.settings.exportDownloadedMsg);
+    } catch (err: unknown) {
+      setVaultError(err instanceof Error ? err.message : dict.errors.generic);
+    }
   };
 
   const handleSelectRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -382,6 +406,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </label>
             </div>
 
+            {profileError && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+              >
+                {profileError}
+              </div>
+            )}
+
             <div className="flex items-center gap-3 pt-2">
               <button
                 type="submit"
@@ -428,6 +461,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {vaultStatusMsg && (
               <div className="mt-4 p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-300">
                 {vaultStatusMsg}
+              </div>
+            )}
+            {vaultError && (
+              <div
+                role="alert"
+                className="mt-4 p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+              >
+                {vaultError}
               </div>
             )}
 

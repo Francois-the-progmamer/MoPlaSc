@@ -83,6 +83,14 @@ function handleError(res: Response, error: unknown, fallbackMessage: string) {
   return res.status(500).json({ error: fallbackMessage });
 }
 
+function parsePositiveInt(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') {
+    return null;
+  }
+  const num = typeof raw === 'string' && !raw.trim() ? NaN : Number(raw);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
 function getIdentity(req: AuthRequest) {
   const uid = req.user?.uid;
   const email = req.user?.email || `${uid}@moplasc.local`;
@@ -91,10 +99,7 @@ function getIdentity(req: AuthRequest) {
     throw new PolicyError('Authenticated user identity missing.', 401);
   }
   const rawHouseholdId = req.headers['x-household-id'] ?? req.query.householdId;
-  const householdId =
-    rawHouseholdId && Number.isInteger(Number(rawHouseholdId))
-      ? Number(rawHouseholdId)
-      : undefined;
+  const householdId = parsePositiveInt(rawHouseholdId) ?? undefined;
   return { uid, email, name, householdId };
 }
 
@@ -147,9 +152,9 @@ app.post('/api/workspaces/restore-backup', requireAuth, async (req: AuthRequest,
 app.post('/api/invitations/:memberId/respond', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email } = getIdentity(req);
-    const memberId = Number(req.params.memberId);
+    const memberId = parsePositiveInt(req.params.memberId);
     const accept = Boolean(req.body?.accept);
-    if (!Number.isInteger(memberId)) {
+    if (!memberId) {
       return res.status(400).json({ error: 'Invalid invitation ID.' });
     }
     const result = await respondToInvitation(uid, email, memberId, accept);
@@ -250,8 +255,8 @@ app.post('/api/household/members', requireAuth, async (req: AuthRequest, res: Re
 app.patch('/api/household/members/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const memberId = Number(req.params.id);
-    if (!Number.isInteger(memberId)) {
+    const memberId = parsePositiveInt(req.params.id);
+    if (!memberId) {
       return res.status(400).json({ error: 'Invalid member ID.' });
     }
     const { role, monthlyAllowance, name } = req.body ?? {};
@@ -272,8 +277,8 @@ app.patch('/api/household/members/:id', requireAuth, async (req: AuthRequest, re
 app.delete('/api/household/members/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const memberId = Number(req.params.id);
-    if (!Number.isInteger(memberId)) {
+    const memberId = parsePositiveInt(req.params.id);
+    if (!memberId) {
       return res.status(400).json({ error: 'Invalid member ID.' });
     }
     const result = await deleteHouseholdMember(uid, email, householdId, memberId);
@@ -297,8 +302,8 @@ app.post('/api/contributions', requireAuth, async (req: AuthRequest, res: Respon
         : 'household_pool';
     const created = await recordContribution(uid, email, householdId, {
       targetType: safeTarget,
-      goalId: goalId ? Number(goalId) : null,
-      accountId: accountId ? Number(accountId) : null,
+      goalId: parsePositiveInt(goalId),
+      accountId: parsePositiveInt(accountId),
       amount: numAmount,
       date:
         typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)
@@ -350,8 +355,8 @@ app.post('/api/accounts', requireAuth, async (req: AuthRequest, res: Response) =
 app.patch('/api/accounts/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const accountId = Number(req.params.id);
-    if (!Number.isInteger(accountId)) {
+    const accountId = parsePositiveInt(req.params.id);
+    if (!accountId) {
       return res.status(400).json({ error: 'Invalid account ID.' });
     }
     const { name, institution, balance, isShared, encryptedNotes } = req.body ?? {};
@@ -375,8 +380,8 @@ app.patch('/api/accounts/:id', requireAuth, async (req: AuthRequest, res: Respon
 app.delete('/api/accounts/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const accountId = Number(req.params.id);
-    if (!Number.isInteger(accountId)) {
+    const accountId = parsePositiveInt(req.params.id);
+    if (!accountId) {
       return res.status(400).json({ error: 'Invalid account ID.' });
     }
     const result = await deleteAccount(uid, email, householdId, accountId);
@@ -409,8 +414,8 @@ app.post('/api/categories', requireAuth, async (req: AuthRequest, res: Response)
 app.patch('/api/categories/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const categoryId = Number(req.params.id);
-    if (!Number.isInteger(categoryId)) {
+    const categoryId = parsePositiveInt(req.params.id);
+    if (!categoryId) {
       return res.status(400).json({ error: 'Invalid category ID.' });
     }
     const { name, color, monthlyLimit, scope } = req.body ?? {};
@@ -431,8 +436,8 @@ app.patch('/api/categories/:id', requireAuth, async (req: AuthRequest, res: Resp
 app.delete('/api/categories/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const categoryId = Number(req.params.id);
-    if (!Number.isInteger(categoryId)) {
+    const categoryId = parsePositiveInt(req.params.id);
+    if (!categoryId) {
       return res.status(400).json({ error: 'Invalid category ID.' });
     }
     const result = await deleteCategory(uid, email, householdId, categoryId);
@@ -460,10 +465,10 @@ app.post('/api/transactions', requireAuth, async (req: AuthRequest, res: Respons
       notes,
     } = req.body ?? {};
 
-    const numAccountId = Number(accountId);
-    const numToAccountId = toAccountId ? Number(toAccountId) : null;
+    const numAccountId = parsePositiveInt(accountId);
+    const numToAccountId = parsePositiveInt(toAccountId);
     const numAmount = Number(amount);
-    if (!Number.isInteger(numAccountId) || !Number.isFinite(numAmount) || numAmount <= 0) {
+    if (!numAccountId || !Number.isFinite(numAmount) || numAmount <= 0) {
       return res.status(400).json({ error: 'Valid account and positive amount are required.' });
     }
     if (typeof merchant !== 'string' || !merchant.trim()) {
@@ -481,8 +486,8 @@ app.post('/api/transactions', requireAuth, async (req: AuthRequest, res: Respons
 
     const created = await createTransaction(uid, email, householdId, {
       accountId: numAccountId,
-      toAccountId: safeType === 'transfer' && numToAccountId && Number.isInteger(numToAccountId) ? numToAccountId : null,
-      categoryId: categoryId ? Number(categoryId) : null,
+      toAccountId: safeType === 'transfer' && numToAccountId ? numToAccountId : null,
+      categoryId: parsePositiveInt(categoryId),
       type: safeType,
       amount: numAmount,
       merchant: merchant.slice(0, 100),
@@ -502,8 +507,8 @@ app.post('/api/transactions', requireAuth, async (req: AuthRequest, res: Respons
 app.patch('/api/transactions/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const txId = Number(req.params.id);
-    if (!Number.isInteger(txId)) {
+    const txId = parsePositiveInt(req.params.id);
+    if (!txId) {
       return res.status(400).json({ error: 'Invalid transaction ID.' });
     }
     const {
@@ -521,10 +526,10 @@ app.patch('/api/transactions/:id', requireAuth, async (req: AuthRequest, res: Re
       notes,
     } = req.body ?? {};
 
-    const numAccountId = Number(accountId);
-    const numToAccountId = toAccountId ? Number(toAccountId) : null;
+    const numAccountId = parsePositiveInt(accountId);
+    const numToAccountId = parsePositiveInt(toAccountId);
     const numAmount = Number(amount);
-    if (!Number.isInteger(numAccountId) || !Number.isFinite(numAmount) || numAmount <= 0) {
+    if (!numAccountId || !Number.isFinite(numAmount) || numAmount <= 0) {
       return res.status(400).json({ error: 'Valid account and positive amount are required.' });
     }
     if (typeof merchant !== 'string' || !merchant.trim()) {
@@ -541,11 +546,8 @@ app.patch('/api/transactions/:id', requireAuth, async (req: AuthRequest, res: Re
 
     const updated = await updateTransaction(uid, email, householdId, txId, {
       accountId: numAccountId,
-      toAccountId:
-        safeType === 'transfer' && numToAccountId && Number.isInteger(numToAccountId)
-          ? numToAccountId
-          : null,
-      categoryId: categoryId ? Number(categoryId) : null,
+      toAccountId: safeType === 'transfer' && numToAccountId ? numToAccountId : null,
+      categoryId: parsePositiveInt(categoryId),
       type: safeType,
       amount: numAmount,
       merchant: merchant.slice(0, 100),
@@ -565,8 +567,8 @@ app.patch('/api/transactions/:id', requireAuth, async (req: AuthRequest, res: Re
 app.post('/api/transactions/:id/clear', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const txId = Number(req.params.id);
-    if (!Number.isInteger(txId)) {
+    const txId = parsePositiveInt(req.params.id);
+    if (!txId) {
       return res.status(400).json({ error: 'Invalid transaction ID.' });
     }
     const updated = await clearPendingTransaction(uid, email, householdId, txId);
@@ -579,8 +581,8 @@ app.post('/api/transactions/:id/clear', requireAuth, async (req: AuthRequest, re
 app.delete('/api/transactions/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const txId = Number(req.params.id);
-    if (!Number.isInteger(txId)) {
+    const txId = parsePositiveInt(req.params.id);
+    if (!txId) {
       return res.status(400).json({ error: 'Invalid transaction ID.' });
     }
     const result = await deleteTransaction(uid, email, householdId, txId);
@@ -608,7 +610,7 @@ app.post('/api/goals', requireAuth, async (req: AuthRequest, res: Response) => {
           : new Date(Date.now() + 180 * 86400000).toISOString().slice(0, 10),
       priority: ['high', 'medium', 'low'].includes(priority) ? priority : 'medium',
       scope: scope === 'shared' ? 'shared' : 'personal',
-      linkedAccountId: linkedAccountId ? Number(linkedAccountId) : null,
+      linkedAccountId: parsePositiveInt(linkedAccountId),
     });
     res.status(201).json(created);
   } catch (error) {
@@ -619,9 +621,9 @@ app.post('/api/goals', requireAuth, async (req: AuthRequest, res: Response) => {
 app.post('/api/goals/:id/contribute', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const goalId = Number(req.params.id);
+    const goalId = parsePositiveInt(req.params.id);
     const amount = Number(req.body?.amount);
-    if (!Number.isInteger(goalId) || !Number.isFinite(amount) || amount === 0) {
+    if (!goalId || !Number.isFinite(amount) || amount === 0) {
       return res.status(400).json({ error: 'Valid goal ID and non-zero amount required.' });
     }
     const updated = await contributeToGoal(uid, email, householdId, goalId, amount);
@@ -634,8 +636,8 @@ app.post('/api/goals/:id/contribute', requireAuth, async (req: AuthRequest, res:
 app.delete('/api/goals/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const goalId = Number(req.params.id);
-    if (!Number.isInteger(goalId)) {
+    const goalId = parsePositiveInt(req.params.id);
+    if (!goalId) {
       return res.status(400).json({ error: 'Invalid goal ID.' });
     }
     const result = await deleteGoal(uid, email, householdId, goalId);
@@ -679,8 +681,8 @@ app.post('/api/bills', requireAuth, async (req: AuthRequest, res: Response) => {
           : null,
       reminderDaysBefore:
         reminderDaysBefore !== undefined ? Number(reminderDaysBefore) : 3,
-      categoryId: categoryId ? Number(categoryId) : null,
-      accountId: accountId ? Number(accountId) : null,
+      categoryId: parsePositiveInt(categoryId),
+      accountId: parsePositiveInt(accountId),
       autopay: Boolean(autopay),
       scope: scope === 'shared' ? 'shared' : 'personal',
     });
@@ -693,8 +695,8 @@ app.post('/api/bills', requireAuth, async (req: AuthRequest, res: Response) => {
 app.patch('/api/bills/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const billId = Number(req.params.id);
-    if (!Number.isInteger(billId)) {
+    const billId = parsePositiveInt(req.params.id);
+    if (!billId) {
       return res.status(400).json({ error: 'Invalid bill ID.' });
     }
     const {
@@ -729,8 +731,8 @@ app.patch('/api/bills/:id', requireAuth, async (req: AuthRequest, res: Response)
           }
         : {}),
       ...(reminderDaysBefore !== undefined ? { reminderDaysBefore: Number(reminderDaysBefore) } : {}),
-      ...(categoryId !== undefined ? { categoryId: categoryId ? Number(categoryId) : null } : {}),
-      ...(accountId !== undefined ? { accountId: accountId ? Number(accountId) : null } : {}),
+      ...(categoryId !== undefined ? { categoryId: parsePositiveInt(categoryId) } : {}),
+      ...(accountId !== undefined ? { accountId: parsePositiveInt(accountId) } : {}),
       ...(typeof isActive === 'boolean' ? { isActive } : {}),
       ...(typeof autopay === 'boolean' ? { autopay } : {}),
       ...(scope === 'personal' || scope === 'shared' ? { scope } : {}),
@@ -744,12 +746,12 @@ app.patch('/api/bills/:id', requireAuth, async (req: AuthRequest, res: Response)
 app.post('/api/bills/:id/toggle-paid', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const billId = Number(req.params.id);
+    const billId = parsePositiveInt(req.params.id);
     const monthKey =
       typeof req.body?.monthKey === 'string' && /^\d{4}-\d{2}$/.test(req.body.monthKey)
         ? req.body.monthKey
         : new Date().toISOString().slice(0, 7);
-    if (!Number.isInteger(billId)) {
+    if (!billId) {
       return res.status(400).json({ error: 'Invalid bill ID.' });
     }
     const updated = await markBillPaid(uid, email, householdId, billId, monthKey);
@@ -762,8 +764,8 @@ app.post('/api/bills/:id/toggle-paid', requireAuth, async (req: AuthRequest, res
 app.delete('/api/bills/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const billId = Number(req.params.id);
-    if (!Number.isInteger(billId)) {
+    const billId = parsePositiveInt(req.params.id);
+    if (!billId) {
       return res.status(400).json({ error: 'Invalid bill ID.' });
     }
     const result = await deleteBill(uid, email, householdId, billId);
@@ -803,8 +805,8 @@ app.post('/api/contacts', requireAuth, async (req: AuthRequest, res: Response) =
 app.patch('/api/contacts/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const contactId = Number(req.params.id);
-    if (!Number.isInteger(contactId)) {
+    const contactId = parsePositiveInt(req.params.id);
+    if (!contactId) {
       return res.status(400).json({ error: 'Invalid contact ID.' });
     }
     const { name, email: cEmail, phone, whatsapp, relationship, preferredChannel, scope, notes } =
@@ -832,8 +834,8 @@ app.patch('/api/contacts/:id', requireAuth, async (req: AuthRequest, res: Respon
 app.delete('/api/contacts/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const contactId = Number(req.params.id);
-    if (!Number.isInteger(contactId)) {
+    const contactId = parsePositiveInt(req.params.id);
+    if (!contactId) {
       return res.status(400).json({ error: 'Invalid contact ID.' });
     }
     const result = await deleteContact(uid, email, householdId, contactId);
@@ -863,10 +865,10 @@ app.post('/api/debts', requireAuth, async (req: AuthRequest, res: Response) => {
       scope,
       notes,
     } = req.body ?? {};
-    const numContactId = Number(contactId);
+    const numContactId = parsePositiveInt(contactId);
     const numPrincipal = Number(principalAmount);
     if (
-      !Number.isInteger(numContactId) ||
+      !numContactId ||
       typeof title !== 'string' ||
       !title.trim() ||
       !Number.isFinite(numPrincipal) ||
@@ -896,7 +898,7 @@ app.post('/api/debts', requireAuth, async (req: AuthRequest, res: Response) => {
       installmentFrequency: allowedFreq.includes(installmentFrequency)
         ? installmentFrequency
         : 'one_time',
-      linkedAccountId: linkedAccountId ? Number(linkedAccountId) : null,
+      linkedAccountId: parsePositiveInt(linkedAccountId),
       scope: scope === 'shared' ? 'shared' : 'personal',
       notes: typeof notes === 'string' ? notes.slice(0, 1000) : null,
     });
@@ -909,8 +911,8 @@ app.post('/api/debts', requireAuth, async (req: AuthRequest, res: Response) => {
 app.patch('/api/debts/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const debtId = Number(req.params.id);
-    if (!Number.isInteger(debtId)) {
+    const debtId = parsePositiveInt(req.params.id);
+    if (!debtId) {
       return res.status(400).json({ error: 'Invalid debt ID.' });
     }
     const {
@@ -934,10 +936,9 @@ app.patch('/api/debts/:id', requireAuth, async (req: AuthRequest, res: Response)
     ) {
       return res.status(400).json({ error: 'Invalid debt status.' });
     }
+    const parsedContactId = parsePositiveInt(contactId);
     const updated = await updateDebt(uid, email, householdId, debtId, {
-      ...(contactId !== undefined && Number.isInteger(Number(contactId))
-        ? { contactId: Number(contactId) }
-        : {}),
+      ...(parsedContactId ? { contactId: parsedContactId } : {}),
       ...(typeof title === 'string' && title.trim() ? { title: title.slice(0, 100) } : {}),
       ...(direction === 'owed_by_me' || direction === 'owed_to_me' ? { direction } : {}),
       ...(principalAmount !== undefined && Number(principalAmount) > 0
@@ -955,7 +956,7 @@ app.patch('/api/debts/:id', requireAuth, async (req: AuthRequest, res: Response)
       ...(typeof dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dueDate) ? { dueDate } : {}),
       ...(interestRatePct !== undefined ? { interestRatePct: Number(interestRatePct) || 0 } : {}),
       ...(linkedAccountId !== undefined
-        ? { linkedAccountId: linkedAccountId ? Number(linkedAccountId) : null }
+        ? { linkedAccountId: parsePositiveInt(linkedAccountId) }
         : {}),
       ...(scope === 'personal' || scope === 'shared' ? { scope } : {}),
       ...(notes !== undefined ? { notes: typeof notes === 'string' ? notes.slice(0, 1000) : null } : {}),
@@ -970,8 +971,8 @@ app.patch('/api/debts/:id', requireAuth, async (req: AuthRequest, res: Response)
 app.delete('/api/debts/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const debtId = Number(req.params.id);
-    if (!Number.isInteger(debtId)) {
+    const debtId = parsePositiveInt(req.params.id);
+    if (!debtId) {
       return res.status(400).json({ error: 'Invalid debt ID.' });
     }
     const result = await deleteDebt(uid, email, householdId, debtId);
@@ -984,11 +985,11 @@ app.delete('/api/debts/:id', requireAuth, async (req: AuthRequest, res: Response
 app.post('/api/debts/:id/payments', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const debtId = Number(req.params.id);
+    const debtId = parsePositiveInt(req.params.id);
     const { amount, paymentDate, method, installmentId, accountId, notes, recordLedgerTransaction } =
       req.body ?? {};
     const numAmount = Number(amount);
-    if (!Number.isInteger(debtId) || !Number.isFinite(numAmount) || numAmount <= 0) {
+    if (!debtId || !Number.isFinite(numAmount) || numAmount <= 0) {
       return res.status(400).json({ error: 'Valid debt ID and positive repayment amount required.' });
     }
     const created = await recordDebtPayment(uid, email, householdId, debtId, {
@@ -998,8 +999,8 @@ app.post('/api/debts/:id/payments', requireAuth, async (req: AuthRequest, res: R
           ? paymentDate
           : new Date().toISOString().slice(0, 10),
       method: typeof method === 'string' ? method.slice(0, 30) : 'bank_transfer',
-      installmentId: installmentId ? Number(installmentId) : null,
-      accountId: accountId ? Number(accountId) : null,
+      installmentId: parsePositiveInt(installmentId),
+      accountId: parsePositiveInt(accountId),
       notes: typeof notes === 'string' ? notes.slice(0, 500) : null,
       recordLedgerTransaction: recordLedgerTransaction !== false,
     });
@@ -1012,9 +1013,9 @@ app.post('/api/debts/:id/payments', requireAuth, async (req: AuthRequest, res: R
 app.delete('/api/debts/:id/payments/:paymentId', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const debtId = Number(req.params.id);
-    const paymentId = Number(req.params.paymentId);
-    if (!Number.isInteger(debtId) || !Number.isInteger(paymentId)) {
+    const debtId = parsePositiveInt(req.params.id);
+    const paymentId = parsePositiveInt(req.params.paymentId);
+    if (!debtId || !paymentId) {
       return res.status(400).json({ error: 'Invalid debt or payment ID.' });
     }
     const result = await deleteDebtPayment(uid, email, householdId, debtId, paymentId);
@@ -1028,8 +1029,8 @@ app.delete('/api/debts/:id/payments/:paymentId', requireAuth, async (req: AuthRe
 app.post('/api/debts/:id/repayment-drafts', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const debtId = Number(req.params.id);
-    if (!Number.isInteger(debtId)) {
+    const debtId = parsePositiveInt(req.params.id);
+    if (!debtId) {
       return res.status(400).json({ error: 'Invalid debt ID.' });
     }
     const { channel, tone, customContext, language } = req.body ?? {};
@@ -1052,8 +1053,8 @@ app.post('/api/debts/:id/repayment-drafts', requireAuth, async (req: AuthRequest
 app.patch('/api/repayment-drafts/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const draftId = Number(req.params.id);
-    if (!Number.isInteger(draftId)) {
+    const draftId = parsePositiveInt(req.params.id);
+    if (!draftId) {
       return res.status(400).json({ error: 'Invalid message draft ID.' });
     }
     const { subject, messageBody } = req.body ?? {};
@@ -1072,8 +1073,8 @@ app.patch('/api/repayment-drafts/:id', requireAuth, async (req: AuthRequest, res
 app.post('/api/repayment-drafts/:id/approve', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const draftId = Number(req.params.id);
-    if (!Number.isInteger(draftId)) {
+    const draftId = parsePositiveInt(req.params.id);
+    if (!draftId) {
       return res.status(400).json({ error: 'Invalid message draft ID.' });
     }
     const updated = await approveRepaymentDraft(uid, email, householdId, draftId);
@@ -1086,8 +1087,8 @@ app.post('/api/repayment-drafts/:id/approve', requireAuth, async (req: AuthReque
 app.post('/api/repayment-drafts/:id/mark-shared', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const draftId = Number(req.params.id);
-    if (!Number.isInteger(draftId)) {
+    const draftId = parsePositiveInt(req.params.id);
+    if (!draftId) {
       return res.status(400).json({ error: 'Invalid message draft ID.' });
     }
     const updated = await markRepaymentDraftShared(uid, email, householdId, draftId);
@@ -1100,8 +1101,8 @@ app.post('/api/repayment-drafts/:id/mark-shared', requireAuth, async (req: AuthR
 app.post('/api/repayment-drafts/:id/dismiss', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const draftId = Number(req.params.id);
-    if (!Number.isInteger(draftId)) {
+    const draftId = parsePositiveInt(req.params.id);
+    if (!draftId) {
       return res.status(400).json({ error: 'Invalid message draft ID.' });
     }
     const updated = await dismissRepaymentDraft(uid, email, householdId, draftId);
@@ -1127,10 +1128,10 @@ app.post('/api/reservations', requireAuth, async (req: AuthRequest, res: Respons
       scope,
       notes,
     } = req.body ?? {};
-    const numAccId = Number(accountId);
+    const numAccId = parsePositiveInt(accountId);
     const numAmt = Number(amount);
     if (
-      !Number.isInteger(numAccId) ||
+      !numAccId ||
       typeof title !== 'string' ||
       !title.trim() ||
       !Number.isFinite(numAmt) ||
@@ -1146,9 +1147,9 @@ app.post('/api/reservations', requireAuth, async (req: AuthRequest, res: Respons
       amount: numAmt,
       dueDate:
         typeof dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dueDate) ? dueDate : null,
-      linkedDebtId: linkedDebtId ? Number(linkedDebtId) : null,
-      linkedGoalId: linkedGoalId ? Number(linkedGoalId) : null,
-      linkedBillId: linkedBillId ? Number(linkedBillId) : null,
+      linkedDebtId: parsePositiveInt(linkedDebtId),
+      linkedGoalId: parsePositiveInt(linkedGoalId),
+      linkedBillId: parsePositiveInt(linkedBillId),
       scope: scope === 'shared' ? 'shared' : 'personal',
       notes: typeof notes === 'string' ? notes.slice(0, 500) : null,
     });
@@ -1161,8 +1162,8 @@ app.post('/api/reservations', requireAuth, async (req: AuthRequest, res: Respons
 app.patch('/api/reservations/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const resId = Number(req.params.id);
-    if (!Number.isInteger(resId)) {
+    const resId = parsePositiveInt(req.params.id);
+    if (!resId) {
       return res.status(400).json({ error: 'Invalid reservation ID.' });
     }
     const { title, purpose, amount, dueDate, status, notes, recordPaymentTransaction } =
@@ -1193,8 +1194,8 @@ app.patch('/api/reservations/:id', requireAuth, async (req: AuthRequest, res: Re
 app.delete('/api/reservations/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const resId = Number(req.params.id);
-    if (!Number.isInteger(resId)) {
+    const resId = parsePositiveInt(req.params.id);
+    if (!resId) {
       return res.status(400).json({ error: 'Invalid reservation ID.' });
     }
     const result = await deleteReservation(uid, email, householdId, resId);
@@ -1234,9 +1235,9 @@ app.post('/api/reminders', requireAuth, async (req: AuthRequest, res: Response) 
           : dueDate,
       category: typeof category === 'string' ? category.slice(0, 30) : 'custom',
       amount: amount ? Number(amount) : null,
-      linkedBillId: linkedBillId ? Number(linkedBillId) : null,
-      linkedDebtId: linkedDebtId ? Number(linkedDebtId) : null,
-      linkedReservationId: linkedReservationId ? Number(linkedReservationId) : null,
+      linkedBillId: parsePositiveInt(linkedBillId),
+      linkedDebtId: parsePositiveInt(linkedDebtId),
+      linkedReservationId: parsePositiveInt(linkedReservationId),
       scope: scope === 'shared' ? 'shared' : 'personal',
       notes: typeof notes === 'string' ? notes.slice(0, 500) : null,
     });
@@ -1249,8 +1250,8 @@ app.post('/api/reminders', requireAuth, async (req: AuthRequest, res: Response) 
 app.patch('/api/reminders/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const remId = Number(req.params.id);
-    if (!Number.isInteger(remId)) {
+    const remId = parsePositiveInt(req.params.id);
+    if (!remId) {
       return res.status(400).json({ error: 'Invalid reminder ID.' });
     }
     const { status, reminderDate, dueDate, title } = req.body ?? {};
@@ -1277,8 +1278,8 @@ app.patch('/api/reminders/:id', requireAuth, async (req: AuthRequest, res: Respo
 app.delete('/api/reminders/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const remId = Number(req.params.id);
-    if (!Number.isInteger(remId)) {
+    const remId = parsePositiveInt(req.params.id);
+    if (!remId) {
       return res.status(400).json({ error: 'Invalid reminder ID.' });
     }
     const result = await deleteReminder(uid, email, householdId, remId);
@@ -1291,8 +1292,8 @@ app.delete('/api/reminders/:id', requireAuth, async (req: AuthRequest, res: Resp
 app.patch('/api/notifications/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const notifId = Number(req.params.id);
-    if (!Number.isInteger(notifId)) {
+    const notifId = parsePositiveInt(req.params.id);
+    if (!notifId) {
       return res.status(400).json({ error: 'Invalid notification ID.' });
     }
     const { isRead, dismissed } = req.body ?? {};
@@ -1346,19 +1347,56 @@ app.post('/api/imports/commit', requireAuth, async (req: AuthRequest, res: Respo
   try {
     const { uid, email, householdId } = getIdentity(req);
     const { fileName, format, accountId, scope, allowDuplicates, rows } = req.body ?? {};
-    if (!Number.isInteger(Number(accountId)) || !Array.isArray(rows) || rows.length === 0) {
+    const parsedAccountId = parsePositiveInt(accountId);
+    if (!parsedAccountId || !Array.isArray(rows) || rows.length === 0) {
       return res.status(400).json({ error: 'Target account and non-empty rows required.' });
     }
     if (rows.length > 2000) {
       return res.status(400).json({ error: 'Import batch cannot exceed 2,000 rows.' });
     }
+    const sanitizedRows: {
+      date: string;
+      merchant: string;
+      amount: number;
+      type: 'expense' | 'income' | 'transfer';
+      categoryId?: number | null;
+      notes?: string;
+    }[] = [];
+    for (const rawRow of rows) {
+      if (!rawRow || typeof rawRow !== 'object' || Array.isArray(rawRow)) {
+        return res.status(400).json({ error: 'Each imported row must be a valid transaction object.' });
+      }
+      const r = rawRow as Record<string, unknown>;
+      const numAmt = Number(r.amount);
+      if (
+        typeof r.date !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(r.date) ||
+        typeof r.merchant !== 'string' ||
+        !r.merchant.trim() ||
+        !Number.isFinite(numAmt) ||
+        numAmt <= 0 ||
+        (r.type !== 'expense' && r.type !== 'income' && r.type !== 'transfer')
+      ) {
+        return res.status(400).json({
+          error: 'Each imported row must include a valid YYYY-MM-DD date, type, description, and positive amount.',
+        });
+      }
+      sanitizedRows.push({
+        date: r.date,
+        merchant: r.merchant.trim().slice(0, 100),
+        amount: Math.abs(numAmt),
+        type: r.type,
+        categoryId: parsePositiveInt(r.categoryId),
+        notes: typeof r.notes === 'string' ? r.notes.slice(0, 500) : undefined,
+      });
+    }
     const batch = await commitImportBatch(uid, email, householdId, {
       fileName: typeof fileName === 'string' ? fileName : 'import',
       format: format === 'excel' || format === 'pdf' ? format : 'csv',
-      accountId: Number(accountId),
+      accountId: parsedAccountId,
       scope: scope === 'shared' ? 'shared' : 'personal',
       allowDuplicates: Boolean(allowDuplicates),
-      rows,
+      rows: sanitizedRows,
     });
     res.status(201).json(batch);
   } catch (error) {
@@ -1411,8 +1449,8 @@ app.post('/api/documents', requireAuth, async (req: AuthRequest, res: Response) 
       docType: typeof docType === 'string' ? docType : 'statement',
       scope: scope === 'shared' ? 'shared' : 'personal',
       contentBase64,
-      linkedTransactionId: linkedTransactionId ? Number(linkedTransactionId) : null,
-      linkedDebtId: linkedDebtId ? Number(linkedDebtId) : null,
+      linkedTransactionId: parsePositiveInt(linkedTransactionId),
+      linkedDebtId: parsePositiveInt(linkedDebtId),
     });
     res.status(201).json(doc);
   } catch (error) {
@@ -1423,8 +1461,8 @@ app.post('/api/documents', requireAuth, async (req: AuthRequest, res: Response) 
 app.get('/api/documents/:id/download', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const docId = Number(req.params.id);
-    if (!Number.isInteger(docId)) {
+    const docId = parsePositiveInt(req.params.id);
+    if (!docId) {
       return res.status(400).json({ error: 'Invalid document ID.' });
     }
     const doc = await getDocumentDownload(uid, email, householdId, docId);
@@ -1438,8 +1476,8 @@ app.get('/api/documents/:id/download', requireAuth, async (req: AuthRequest, res
 app.delete('/api/documents/:id', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const docId = Number(req.params.id);
-    if (!Number.isInteger(docId)) {
+    const docId = parsePositiveInt(req.params.id);
+    if (!docId) {
       return res.status(400).json({ error: 'Invalid document ID.' });
     }
     const result = await deleteDocument(uid, email, householdId, docId);
@@ -1480,8 +1518,8 @@ app.post('/api/assistant/chat', requireAuth, async (req: AuthRequest, res: Respo
 app.post('/api/assistant/drafts/:id/confirm', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const draftId = Number(req.params.id);
-    if (!Number.isInteger(draftId)) {
+    const draftId = parsePositiveInt(req.params.id);
+    if (!draftId) {
       return res.status(400).json({ error: 'Invalid draft ID.' });
     }
     const resolved = await confirmAiDraft(uid, email, householdId, draftId);
@@ -1494,8 +1532,8 @@ app.post('/api/assistant/drafts/:id/confirm', requireAuth, async (req: AuthReque
 app.post('/api/assistant/drafts/:id/dismiss', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
-    const draftId = Number(req.params.id);
-    if (!Number.isInteger(draftId)) {
+    const draftId = parsePositiveInt(req.params.id);
+    if (!draftId) {
       return res.status(400).json({ error: 'Invalid draft ID.' });
     }
     const resolved = await dismissAiDraft(uid, email, householdId, draftId);

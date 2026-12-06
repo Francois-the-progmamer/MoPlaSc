@@ -519,6 +519,8 @@ export const ImportsDocumentsView: React.FC<ImportsDocumentsViewProps> = ({
         contentBase64: btoa(binary),
       });
       setDocTitle('');
+    } catch (err: unknown) {
+      setImportError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setUploadingDoc(false);
       e.target.value = '';
@@ -526,24 +528,43 @@ export const ImportsDocumentsView: React.FC<ImportsDocumentsViewProps> = ({
   };
 
   const handleDownloadDoc = async (docId: number) => {
-    const res = await apiRequest<{
-      fileName: string;
-      mimeType: string;
-      contentBase64: string;
-    }>(`/api/documents/${docId}/download`, getIdToken, {}, activeHouseholdId);
+    setImportError(null);
+    try {
+      const res = await apiRequest<{
+        fileName: string;
+        mimeType: string;
+        contentBase64: string;
+      }>(`/api/documents/${docId}/download`, getIdToken, {}, activeHouseholdId);
 
-    const binary = atob(res.contentBase64);
-    const arr = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      arr[i] = binary.charCodeAt(i);
+      const safeMimes = new Set([
+        'application/pdf',
+        'image/png',
+        'image/jpeg',
+        'image/webp',
+        'text/csv',
+        'text/plain',
+        'application/vnd.ms-excel',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      ]);
+      const safeMime = safeMimes.has(res.mimeType)
+        ? res.mimeType
+        : 'application/octet-stream';
+
+      const binary = atob(res.contentBase64);
+      const arr = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        arr[i] = binary.charCodeAt(i);
+      }
+      const blob = new Blob([arr], { type: safeMime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = res.fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      setImportError(err instanceof Error ? err.message : dict.errors.generic);
     }
-    const blob = new Blob([arr], { type: res.mimeType });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = res.fileName;
-    a.click();
-    URL.revokeObjectURL(url);
   };
 
   const duplicateCount = parsedRows.filter((r) => r.isDuplicate).length;
@@ -937,6 +958,8 @@ export const ImportsDocumentsView: React.FC<ImportsDocumentsViewProps> = ({
           setDeletingDoc(true);
           try {
             await onDeleteDocument(confirmDeleteDoc.id);
+            setConfirmDeleteDoc(null);
+          } catch {
             setConfirmDeleteDoc(null);
           } finally {
             setDeletingDoc(false);

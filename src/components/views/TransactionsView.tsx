@@ -191,6 +191,8 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
     try {
       await onDelete(confirmDeleteTx.id);
       setConfirmDeleteTx(null);
+    } catch {
+      setConfirmDeleteTx(null);
     } finally {
       setDeletingId(null);
     }
@@ -200,6 +202,8 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
     setClearingId(tx.id);
     try {
       await onClearTransaction(tx.id);
+    } catch {
+      // Error surfaced via top workspace banner
     } finally {
       setClearingId(null);
     }

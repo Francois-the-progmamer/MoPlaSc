@@ -92,9 +92,16 @@ export const AssistantView: React.FC<AssistantViewProps> = ({
     action: 'confirm' | 'dismiss'
   ) => {
     setBusyDraftId(draftId);
+    setChatError(null);
     try {
       if (action === 'confirm') await onConfirmDraft(draftId);
       else await onDismissDraft(draftId);
+    } catch (err: unknown) {
+      setChatError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : dict.errors.generic
+      );
     } finally {
       setBusyDraftId(null);
     }
@@ -169,7 +176,15 @@ export const AssistantView: React.FC<AssistantViewProps> = ({
                 type="button"
                 onClick={async () => {
                   setConfirmingClear(false);
-                  await onClearHistory();
+                  try {
+                    await onClearHistory();
+                  } catch (err: unknown) {
+                    setChatError(
+                      err instanceof Error && err.message.trim()
+                        ? err.message
+                        : dict.errors.generic
+                    );
+                  }
                 }}
                 className="px-2.5 py-1 rounded bg-rose-600 text-white font-medium hover:bg-rose-700 cursor-pointer"
               >

@@ -164,7 +164,10 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
   const resCurrency = accountMap.get(Number(accountId))?.currency || currency;
   const isZeroDecimalRes = resCurrency === 'RWF' || resCurrency === 'JPY';
 
+  const [localError, setLocalError] = useState<string | null>(null);
+
   const openNewModal = () => {
+    setLocalError(null);
     setEditing(null);
     const firstLiquid = liquidAccounts[0];
     setAccountId(firstLiquid ? String(firstLiquid.id) : '');
@@ -181,6 +184,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
   };
 
   const openEditModal = (res: Reservation) => {
+    setLocalError(null);
     setEditing(res);
     setAccountId(String(res.accountId));
     setTitle(res.title);
@@ -204,6 +208,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
     e.preventDefault();
     if (!accountId) return;
     setSaving(true);
+    setLocalError(null);
     try {
       if (editing) {
         await onUpdateReservation(editing.id, {
@@ -228,6 +233,8 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
         });
       }
       setModalOpen(false);
+    } catch (err: unknown) {
+      setLocalError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setSaving(false);
     }
@@ -236,12 +243,15 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
   const handleFulfillConfirm = async () => {
     if (!fulfillTarget) return;
     setSaving(true);
+    setLocalError(null);
     try {
       await onUpdateReservation(fulfillTarget.id, {
         status: 'fulfilled',
         recordPaymentTransaction: recordTxOnFulfill,
       });
       setFulfillTarget(null);
+    } catch (err: unknown) {
+      setLocalError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setSaving(false);
     }
@@ -488,6 +498,7 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  setLocalError(null);
                                   setRecordTxOnFulfill(true);
                                   setFulfillTarget(res);
                                 }}
@@ -500,7 +511,9 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() =>
-                                  onUpdateReservation(res.id, { status: 'released' })
+                                  void onUpdateReservation(res.id, { status: 'released' }).catch(
+                                    () => {}
+                                  )
                                 }
                                 title={dict.reservations.releaseTooltip}
                                 className="inline-flex items-center gap-1 px-2 py-1 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded cursor-pointer"
@@ -720,10 +733,22 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
             />
           </div>
 
+          {localError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {localError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setModalOpen(false)}
+              onClick={() => {
+                setLocalError(null);
+                setModalOpen(false);
+              }}
               className={secondaryBtnClassName}
             >
               {dict.common.cancel}
@@ -742,7 +767,10 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
       {/* Fulfill Confirmation Modal */}
       <Modal
         open={fulfillTarget !== null}
-        onClose={() => setFulfillTarget(null)}
+        onClose={() => {
+          setLocalError(null);
+          setFulfillTarget(null);
+        }}
         title={dict.reservations.fulfillModalTitle}
       >
         {fulfillTarget && (
@@ -770,10 +798,21 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
                 })}
               </span>
             </label>
+            {localError && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+              >
+                {localError}
+              </div>
+            )}
             <div className="flex justify-end gap-3 pt-2">
               <button
                 type="button"
-                onClick={() => setFulfillTarget(null)}
+                onClick={() => {
+                  setLocalError(null);
+                  setFulfillTarget(null);
+                }}
                 className={secondaryBtnClassName}
               >
                 {dict.common.cancel}
@@ -801,6 +840,8 @@ export const ReservationsView: React.FC<ReservationsViewProps> = ({
           setDeletingRes(true);
           try {
             await onDeleteReservation(confirmDeleteRes.id);
+            setConfirmDeleteRes(null);
+          } catch {
             setConfirmDeleteRes(null);
           } finally {
             setDeletingRes(false);

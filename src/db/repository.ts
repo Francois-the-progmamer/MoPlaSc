@@ -94,10 +94,10 @@ export async function getOrCreateUserAndWorkspace(
 ) {
   try {
     const cleanEmail = email.toLowerCase().trim();
-    const cleanName =
-      displayName?.trim() ||
-      cleanEmail.split('@')[0]?.replace(/[._-]/g, ' ') ||
-      'MoPlaSc Member';
+    const emailFallback =
+      cleanEmail.split('@')[0]?.replace(/[._-]/g, ' ') || 'MoPlaSc Member';
+    const trimmedDisplayName = displayName?.trim() || '';
+    const cleanName = trimmedDisplayName || emailFallback;
 
     const existingUsers = await db
       .select()
@@ -118,11 +118,35 @@ export async function getOrCreateUserAndWorkspace(
           target: users.uid,
           set: {
             email: cleanEmail,
+            ...(trimmedDisplayName ? { displayName: trimmedDisplayName.slice(0, 60) } : {}),
             updatedAt: new Date(),
           },
         })
         .returning();
       userRecord = inserted[0];
+    } else if (
+      trimmedDisplayName &&
+      (userRecord.displayName === emailFallback || userRecord.displayName === 'MoPlaSc Member')
+    ) {
+      const nextName = trimmedDisplayName.slice(0, 60);
+      const [updatedUser] = await db
+        .update(users)
+        .set({ displayName: nextName, updatedAt: new Date() })
+        .where(eq(users.uid, uid))
+        .returning();
+      if (updatedUser) {
+        userRecord = updatedUser;
+      }
+      const fallbackWorkspaceName = `${emailFallback.split(' ')[0]}'s Workspace`;
+      const nextWorkspaceName = `${nextName.split(' ')[0]}'s Workspace`;
+      await db
+        .update(households)
+        .set({ name: nextWorkspaceName })
+        .where(and(eq(households.ownerUid, uid), eq(households.name, fallbackWorkspaceName)));
+      await db
+        .update(householdMembers)
+        .set({ name: nextName })
+        .where(eq(householdMembers.userUid, uid));
     }
 
     // Fetch all memberships for user (active or invited)
@@ -2303,11 +2327,19 @@ export async function commitImportBatch(
       let totalBalanceDelta = 0;
 
       for (const row of input.rows) {
-        const cleanAmount = Math.abs(Number(row.amount));
-        if (!Number.isFinite(cleanAmount) || cleanAmount <= 0 || !row.merchant.trim()) {
+        if (!row || typeof row !== 'object') {
           continue;
         }
-        const key = fingerprint(row.date, cleanAmount, row.merchant);
+        const merchantStr = typeof row.merchant === 'string' ? row.merchant.trim() : '';
+        const dateStr =
+          typeof row.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.date) ? row.date : '';
+        const cleanAmount = Math.abs(Number(row.amount));
+        const safeType: 'expense' | 'income' | 'transfer' =
+          row.type === 'income' || row.type === 'transfer' ? row.type : 'expense';
+        if (!dateStr || !merchantStr || !Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+          continue;
+        }
+        const key = fingerprint(dateStr, cleanAmount, merchantStr);
         if (!input.allowDuplicates && existingSet.has(key)) {
           skippedDuplicates += 1;
           continue;
@@ -2315,7 +2347,11 @@ export async function commitImportBatch(
         existingSet.add(key);
 
         const safeCategoryId =
-          row.categoryId && accessibleCatIds.has(row.categoryId) ? row.categoryId : null;
+          typeof row.categoryId === 'number' &&
+          Number.isInteger(row.categoryId) &&
+          accessibleCatIds.has(row.categoryId)
+            ? row.categoryId
+            : null;
 
         await tx.insert(transactions).values({
           householdId: ctx.householdId,
@@ -2331,16 +2367,19 @@ export async function commitImportBatch(
                 ? 'excel_import'
                 : 'pdf_import',
           importBatchId: batch.id,
-          type: row.type,
+          type: safeType,
           amount: toMoneyString(cleanAmount),
-          merchant: row.merchant.trim().slice(0, 100),
-          date: row.date,
+          merchant: merchantStr.slice(0, 100),
+          date: dateStr,
           status: 'cleared',
           isRecurring: false,
-          notes: row.notes?.slice(0, 500) || `Imported from ${input.fileName}`,
+          notes:
+            typeof row.notes === 'string' && row.notes.trim()
+              ? row.notes.trim().slice(0, 500)
+              : `Imported from ${input.fileName}`,
         });
 
-        totalBalanceDelta += computeBalanceDelta(acc.type, row.type, cleanAmount);
+        totalBalanceDelta += computeBalanceDelta(acc.type, safeType, cleanAmount);
         importedCount += 1;
       }
 

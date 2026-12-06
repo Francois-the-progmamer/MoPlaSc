@@ -91,6 +91,7 @@ export const GoalsBillsView: React.FC<GoalsBillsViewProps> = ({
   const [billScope, setBillScope] = useState<RecordScope>('personal');
 
   const [saving, setSaving] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [confirmDeleteGoal, setConfirmDeleteGoal] = useState<SavingsGoal | null>(null);
   const [confirmDeleteBill, setConfirmDeleteBill] = useState<Bill | null>(null);
   const [deletingItem, setDeletingItem] = useState(false);
@@ -106,6 +107,7 @@ export const GoalsBillsView: React.FC<GoalsBillsViewProps> = ({
   const handleGoalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setLocalError(null);
     try {
       await onCreateGoal({
         title: goalTitle,
@@ -120,6 +122,8 @@ export const GoalsBillsView: React.FC<GoalsBillsViewProps> = ({
       setGoalTitle('');
       setGoalTarget('');
       setGoalCurrent('0');
+    } catch (err: unknown) {
+      setLocalError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setSaving(false);
     }
@@ -129,9 +133,12 @@ export const GoalsBillsView: React.FC<GoalsBillsViewProps> = ({
     e.preventDefault();
     if (!contribGoalId) return;
     setSaving(true);
+    setLocalError(null);
     try {
       await onContributeGoal(contribGoalId, Number(contribAmount) || 0);
       setContribGoalId(null);
+    } catch (err: unknown) {
+      setLocalError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setSaving(false);
     }
@@ -140,6 +147,7 @@ export const GoalsBillsView: React.FC<GoalsBillsViewProps> = ({
   const handleBillSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setLocalError(null);
     try {
       await onCreateBill({
         title: billTitle,
@@ -152,6 +160,8 @@ export const GoalsBillsView: React.FC<GoalsBillsViewProps> = ({
       });
       setBillModal(false);
       setBillTitle('');
+    } catch (err: unknown) {
+      setLocalError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setSaving(false);
     }
@@ -311,7 +321,7 @@ export const GoalsBillsView: React.FC<GoalsBillsViewProps> = ({
                   >
                     <button
                       type="button"
-                      onClick={() => onToggleBillPaid(bill.id, currentMonth)}
+                      onClick={() => void onToggleBillPaid(bill.id, currentMonth).catch(() => {})}
                       className="flex items-center gap-3 text-left min-w-0 cursor-pointer group"
                     >
                       {paid ? (
@@ -369,7 +379,10 @@ export const GoalsBillsView: React.FC<GoalsBillsViewProps> = ({
       {/* New Goal Modal */}
       <Modal
         open={goalModal}
-        onClose={() => setGoalModal(false)}
+        onClose={() => {
+          setLocalError(null);
+          setGoalModal(false);
+        }}
         title={dict.goals.addGoal}
       >
         <form onSubmit={handleGoalSubmit} className="space-y-4">
@@ -469,10 +482,21 @@ export const GoalsBillsView: React.FC<GoalsBillsViewProps> = ({
               ))}
             </select>
           </div>
+          {localError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {localError}
+            </div>
+          )}
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setGoalModal(false)}
+              onClick={() => {
+                setLocalError(null);
+                setGoalModal(false);
+              }}
               className={secondaryBtnClassName}
             >
               {dict.common.cancel}
@@ -487,7 +511,10 @@ export const GoalsBillsView: React.FC<GoalsBillsViewProps> = ({
       {/* Contribute Modal */}
       <Modal
         open={contribGoalId !== null}
-        onClose={() => setContribGoalId(null)}
+        onClose={() => {
+          setLocalError(null);
+          setContribGoalId(null);
+        }}
         title={tr(dict.goals.contribModalTitle, {
           title: contribGoal?.title || '',
         })}
@@ -507,10 +534,21 @@ export const GoalsBillsView: React.FC<GoalsBillsViewProps> = ({
               className={`${inputClassName} font-mono-num`}
             />
           </div>
+          {localError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {localError}
+            </div>
+          )}
           <div className="flex justify-end gap-3">
             <button
               type="button"
-              onClick={() => setContribGoalId(null)}
+              onClick={() => {
+                setLocalError(null);
+                setContribGoalId(null);
+              }}
               className={secondaryBtnClassName}
             >
               {dict.common.cancel}
@@ -525,7 +563,10 @@ export const GoalsBillsView: React.FC<GoalsBillsViewProps> = ({
       {/* New Bill Modal */}
       <Modal
         open={billModal}
-        onClose={() => setBillModal(false)}
+        onClose={() => {
+          setLocalError(null);
+          setBillModal(false);
+        }}
         title={dict.goals.addBillModalTitle}
       >
         <form onSubmit={handleBillSubmit} className="space-y-4">
@@ -626,10 +667,21 @@ export const GoalsBillsView: React.FC<GoalsBillsViewProps> = ({
             />
             <span>{dict.goals.autopayInstitution}</span>
           </label>
+          {localError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {localError}
+            </div>
+          )}
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setBillModal(false)}
+              onClick={() => {
+                setLocalError(null);
+                setBillModal(false);
+              }}
               className={secondaryBtnClassName}
             >
               {dict.common.cancel}
@@ -649,6 +701,8 @@ export const GoalsBillsView: React.FC<GoalsBillsViewProps> = ({
           setDeletingItem(true);
           try {
             await onDeleteGoal(confirmDeleteGoal.id);
+            setConfirmDeleteGoal(null);
+          } catch {
             setConfirmDeleteGoal(null);
           } finally {
             setDeletingItem(false);
@@ -673,6 +727,8 @@ export const GoalsBillsView: React.FC<GoalsBillsViewProps> = ({
           setDeletingItem(true);
           try {
             await onDeleteBill(confirmDeleteBill.id);
+            setConfirmDeleteBill(null);
+          } catch {
             setConfirmDeleteBill(null);
           } finally {
             setDeletingItem(false);

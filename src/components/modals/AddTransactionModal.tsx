@@ -67,6 +67,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   const [isRecurring, setIsRecurring] = useState(false);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
 
   const isEditing = Boolean(initialTransaction);
   const selectedAccount = accounts.find((a) => String(a.id) === accountId);
@@ -75,6 +76,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    setLocalError(null);
     if (initialTransaction) {
       let baseTx = initialTransaction;
       let resolvedFromId = String(initialTransaction.accountId);
@@ -180,6 +182,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
     e.preventDefault();
     if (!accountId || !(Number(amount) > 0) || sameTransferAccount) return;
     setSaving(true);
+    setLocalError(null);
     try {
       await onSubmit(
         {
@@ -202,6 +205,8 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
       setNotes('');
       setToAccountId('');
       onClose();
+    } catch (err: unknown) {
+      setLocalError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setSaving(false);
     }
@@ -460,6 +465,15 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
             />
             <span>{dict.modals.recurringEntryLabel}</span>
           </label>
+
+          {localError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {localError}
+            </div>
+          )}
 
           <div className="flex justify-end gap-3 pt-2">
             <button

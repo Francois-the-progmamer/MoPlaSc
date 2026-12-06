@@ -761,7 +761,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     >
                       <button
                         type="button"
-                        onClick={() => onToggleBillPaid(bill.id, currentMonth)}
+                        onClick={() => void onToggleBillPaid(bill.id, currentMonth).catch(() => {})}
                         className="flex items-center gap-2.5 text-left min-w-0 cursor-pointer group"
                       >
                         {paid ? (

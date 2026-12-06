@@ -321,6 +321,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [remScope, setRemScope] = useState<RecordScope>('personal');
   const [remNotes, setRemNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [confirmDeleteBill, setConfirmDeleteBill] = useState<Bill | null>(null);
   const [confirmDeleteReminder, setConfirmDeleteReminder] = useState<Reminder | null>(null);
   const [deletingCalItem, setDeletingCalItem] = useState(false);
@@ -625,6 +626,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   );
 
   const openCreateBill = (defaultKind: BillKind = 'bill') => {
+    setModalError(null);
     setEditingBill(null);
     setBillTitle('');
     setBillKind(defaultKind);
@@ -642,6 +644,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   };
 
   const openEditBill = (b: Bill) => {
+    setModalError(null);
     setEditingBill(b);
     setBillTitle(b.title);
     setBillKind(b.kind);
@@ -663,6 +666,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const handleBillSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setModalError(null);
     try {
       const dueDayNum = Math.min(31, Math.max(1, Number(billDueDay) || 1));
       if (editingBill) {
@@ -697,12 +701,15 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         });
       }
       setBillModalOpen(false);
+    } catch (err: unknown) {
+      setModalError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setSaving(false);
     }
   };
 
   const openCreateReminder = (prefillDate?: string) => {
+    setModalError(null);
     const d = prefillDate || selectedDate || todayIso;
     setRemTitle('');
     setRemDueDate(d);
@@ -717,6 +724,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const handleReminderSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setModalError(null);
     try {
       await onCreateReminder({
         title: remTitle,
@@ -731,6 +739,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         notes: remNotes.trim() || null,
       });
       setRemModalOpen(false);
+    } catch (err: unknown) {
+      setModalError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setSaving(false);
     }
@@ -1054,7 +1064,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         {ev.billId && canManageBills && (
                           <button
                             type="button"
-                            onClick={() => onToggleBillPaid(ev.billId!, viewMonthKey)}
+                            onClick={() => void onToggleBillPaid(ev.billId!, viewMonthKey).catch(() => {})}
                             className="text-emerald-700 dark:text-emerald-400 font-medium hover:underline cursor-pointer"
                           >
                             {ev.billPaid
@@ -1068,7 +1078,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() =>
-                                  onUpdateReminder(ev.reminderId!, { status: 'completed' })
+                                  void onUpdateReminder(ev.reminderId!, { status: 'completed' }).catch(
+                                    () => {}
+                                  )
                                 }
                                 className="text-emerald-700 dark:text-emerald-400 font-medium hover:underline cursor-pointer"
                               >
@@ -1078,11 +1090,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                             <button
                               type="button"
                               onClick={() =>
-                                onUpdateReminder(ev.reminderId!, {
+                                void onUpdateReminder(ev.reminderId!, {
                                   status: 'snoozed',
                                   dueDate: addDaysIso(ev.date, 1),
                                   reminderDate: addDaysIso(ev.date, 1),
-                                })
+                                }).catch(() => {})
                               }
                               className="text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
                             >
@@ -1170,7 +1182,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       <div className="flex items-center gap-3 min-w-0">
                         <button
                           type="button"
-                          onClick={() => onToggleBillPaid(bill.id, currentMonthKey)}
+                          onClick={() => void onToggleBillPaid(bill.id, currentMonthKey).catch(() => {})}
                           className="shrink-0 cursor-pointer group"
                           aria-label={`${cal.markPaidBtn}: ${bill.title}`}
                         >
@@ -1227,7 +1239,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                             <button
                               type="button"
                               onClick={() =>
-                                onUpdateBill(bill.id, { isActive: !bill.isActive })
+                                void onUpdateBill(bill.id, { isActive: !bill.isActive }).catch(
+                                  () => {}
+                                )
                               }
                               title={bill.isActive ? cal.pauseBill : cal.resumeBill}
                               aria-label={`${bill.isActive ? cal.pauseBill : cal.resumeBill} ${bill.title}`}
@@ -1351,7 +1365,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                             <button
                               type="button"
                               onClick={() =>
-                                onUpdateReminder(rem.id, { status: 'completed' })
+                                void onUpdateReminder(rem.id, { status: 'completed' }).catch(
+                                  () => {}
+                                )
                               }
                               title={cal.completeBtn}
                               aria-label={`${cal.completeBtn} ${rem.title}`}
@@ -1362,11 +1378,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                             <button
                               type="button"
                               onClick={() =>
-                                onUpdateReminder(rem.id, {
+                                void onUpdateReminder(rem.id, {
                                   status: 'snoozed',
                                   dueDate: addDaysIso(rem.dueDate, 3),
                                   reminderDate: addDaysIso(rem.reminderDate, 3),
-                                })
+                                }).catch(() => {})
                               }
                               title={cal.snooze3d}
                               aria-label={`${cal.snooze3d} ${rem.title}`}
@@ -1378,7 +1394,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         ) : (
                           <button
                             type="button"
-                            onClick={() => onUpdateReminder(rem.id, { status: 'active' })}
+                            onClick={() =>
+                              void onUpdateReminder(rem.id, { status: 'active' }).catch(() => {})
+                            }
                             className="text-xs text-emerald-700 dark:text-emerald-400 hover:underline px-1.5 cursor-pointer"
                           >
                             {cal.reopenBtn}
@@ -1417,7 +1435,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               {kpis.unreadAlerts > 0 && (
                 <button
                   type="button"
-                  onClick={() => onMarkAllNotificationsRead()}
+                  onClick={() => void onMarkAllNotificationsRead().catch(() => {})}
                   className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer shrink-0"
                 >
                   {dict.shell.markAllRead}
@@ -1478,7 +1496,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         {!notif.isRead && (
                           <button
                             type="button"
-                            onClick={() => onMarkNotificationRead(notif.id, true)}
+                            onClick={() => void onMarkNotificationRead(notif.id, true).catch(() => {})}
                             className="text-slate-600 dark:text-slate-400 hover:underline cursor-pointer"
                           >
                             {dict.shell.markReadBtn}
@@ -1486,7 +1504,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         )}
                         <button
                           type="button"
-                          onClick={() => onDismissNotification(notif.id)}
+                          onClick={() => void onDismissNotification(notif.id).catch(() => {})}
                           className="text-slate-500 dark:text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 hover:underline cursor-pointer"
                         >
                           {c.dismiss}
@@ -1504,7 +1522,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       {/* Bill / Subscription Modal */}
       <Modal
         open={billModalOpen}
-        onClose={() => setBillModalOpen(false)}
+        onClose={() => {
+          setModalError(null);
+          setBillModalOpen(false);
+        }}
         title={
           editingBill
             ? billKind === 'subscription'
@@ -1692,10 +1713,22 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             <span>{cal.autopayLabel}</span>
           </label>
 
+          {modalError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {modalError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setBillModalOpen(false)}
+              onClick={() => {
+                setModalError(null);
+                setBillModalOpen(false);
+              }}
               className={secondaryBtnClassName}
             >
               {c.cancel}
@@ -1710,7 +1743,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       {/* Reminder Modal */}
       <Modal
         open={remModalOpen}
-        onClose={() => setRemModalOpen(false)}
+        onClose={() => {
+          setModalError(null);
+          setRemModalOpen(false);
+        }}
         title={cal.modalReminderTitle}
         subtitle={cal.modalReminderSub}
       >
@@ -1811,10 +1847,22 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             </div>
           </div>
 
+          {modalError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {modalError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setRemModalOpen(false)}
+              onClick={() => {
+                setModalError(null);
+                setRemModalOpen(false);
+              }}
               className={secondaryBtnClassName}
             >
               {c.cancel}
@@ -1834,6 +1882,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           setDeletingCalItem(true);
           try {
             await onDeleteBill(confirmDeleteBill.id);
+            setConfirmDeleteBill(null);
+          } catch {
             setConfirmDeleteBill(null);
           } finally {
             setDeletingCalItem(false);
@@ -1858,6 +1908,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           setDeletingCalItem(true);
           try {
             await onDeleteReminder(confirmDeleteReminder.id);
+            setConfirmDeleteReminder(null);
+          } catch {
             setConfirmDeleteReminder(null);
           } finally {
             setDeletingCalItem(false);

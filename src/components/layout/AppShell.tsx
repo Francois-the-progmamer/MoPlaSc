@@ -118,6 +118,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [mobileOpen, setMobileOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(() => MORE_NAV_IDS.has(activeSection));
+  const [logoError, setLogoError] = useState(false);
   const bellRef = useRef<HTMLDivElement>(null);
 
   const locale = formatLocale(profile.locale);
@@ -209,12 +210,19 @@ export const AppShell: React.FC<AppShellProps> = ({
             onClick={() => handleNavClick('dashboard')}
             className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer hover:opacity-85 transition-opacity"
           >
-            <img
-              src="/assets/aistudio/APP_ICON_7ee20eca.png"
-              alt={dict.common.appName}
-              referrerPolicy="no-referrer"
-              className="w-8 h-8 rounded-lg object-cover shrink-0"
-            />
+            {!logoError ? (
+              <img
+                src="/assets/aistudio/APP_ICON_7ee20eca.png"
+                alt={dict.common.appName}
+                referrerPolicy="no-referrer"
+                onError={() => setLogoError(true)}
+                className="w-8 h-8 rounded-lg object-cover shrink-0"
+              />
+            ) : (
+              <div className="w-8 h-8 rounded-lg bg-[#0F2942] dark:bg-emerald-600 text-white font-bold flex items-center justify-center text-xs shrink-0">
+                M
+              </div>
+            )}
             <span className="text-lg font-bold tracking-tight font-display text-[#0F2942] dark:text-white whitespace-nowrap">
               {dict.common.appName}
             </span>
@@ -420,7 +428,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                       {unreadCount > 0 && (
                         <button
                           type="button"
-                          onClick={() => onMarkAllNotificationsRead()}
+                          onClick={() => void onMarkAllNotificationsRead().catch(() => {})}
                           className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                         >
                           {dict.shell.markAllRead}
@@ -456,7 +464,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  if (!n.isRead) void onMarkNotificationRead(n.id, true);
+                                  if (!n.isRead) {
+                                    void onMarkNotificationRead(n.id, true).catch(() => {});
+                                  }
                                   setBellOpen(false);
                                   onSelectSection(n.actionSection);
                                 }}
@@ -473,7 +483,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                                 {!n.isRead && (
                                   <button
                                     type="button"
-                                    onClick={() => onMarkNotificationRead(n.id, true)}
+                                    onClick={() =>
+                                      void onMarkNotificationRead(n.id, true).catch(() => {})
+                                    }
                                     title={dict.shell.markReadBtn}
                                     aria-label={tr(dict.shell.markItemReadAria, {
                                       title: localized.title,
@@ -485,7 +497,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                                 )}
                                 <button
                                   type="button"
-                                  onClick={() => onDismissNotification(n.id)}
+                                  onClick={() => void onDismissNotification(n.id).catch(() => {})}
                                   title={dict.common.dismiss}
                                   aria-label={tr(dict.shell.dismissItemAria, {
                                     title: localized.title,

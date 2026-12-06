@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -14,11 +14,16 @@ import { normalizeCurrencyCode } from '../lib/currency';
 
 export type AuthErrorCode =
   | 'invalidEmail'
+  | 'missingPassword'
   | 'wrongCredentials'
   | 'emailInUse'
   | 'weakPassword'
   | 'tooManyRequests'
   | 'popupClosed'
+  | 'popupBlocked'
+  | 'unauthorizedDomain'
+  | 'networkError'
+  | 'userDisabled'
   | 'emailAuthDisabled'
   | 'genericAuth';
 
@@ -73,7 +78,7 @@ interface AuthContextValue {
   signUpWithEmail: (fullName: string, email: string, password: string) => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
   logout: () => Promise<void>;
-  getIdToken: () => Promise<string>;
+  getIdToken: (forceRefresh?: boolean) => Promise<string>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -87,7 +92,10 @@ function mapFirebaseAuthCode(err: unknown): AuthErrorCode {
   switch (code) {
     case 'auth/invalid-email':
       return 'invalidEmail';
+    case 'auth/missing-password':
+      return 'missingPassword';
     case 'auth/invalid-credential':
+    case 'auth/invalid-login-credentials':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
       return 'wrongCredentials';
@@ -100,6 +108,14 @@ function mapFirebaseAuthCode(err: unknown): AuthErrorCode {
     case 'auth/popup-closed-by-user':
     case 'auth/cancelled-popup-request':
       return 'popupClosed';
+    case 'auth/popup-blocked':
+      return 'popupBlocked';
+    case 'auth/unauthorized-domain':
+      return 'unauthorizedDomain';
+    case 'auth/network-request-failed':
+      return 'networkError';
+    case 'auth/user-disabled':
+      return 'userDisabled';
     case 'auth/operation-not-allowed':
       return 'emailAuthDisabled';
     default:
@@ -115,9 +131,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   const [authErrorCode, setAuthErrorCode] = useState<AuthErrorCode | null>(null);
   const [sessionCurrency, setSessionCurrency] = useState<string | null>(null);
   const [needsSessionCurrency, setNeedsSessionCurrency] = useState(false);
+  const pendingSignUpRef = useRef(false);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      if (pendingSignUpRef.current) {
+        return;
+      }
       setUser(firebaseUser);
       if (firebaseUser) {
         const stored = getStoredSessionCurrency(firebaseUser.uid);
@@ -187,6 +207,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     setAuthErrorCode(null);
     clearStoredSessionCurrencies();
     setSessionCurrency(null);
+    pendingSignUpRef.current = true;
     try {
       const credential = await createUserWithEmailAndPassword(
         auth,
@@ -197,11 +218,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
       if (cleanName) {
         await updateProfile(credential.user, { displayName: cleanName });
         await credential.user.reload();
-        setUser(auth.currentUser);
+        await credential.user.getIdToken(true);
       }
+      pendingSignUpRef.current = false;
+      setUser(auth.currentUser ?? credential.user);
       setSessionCurrency(null);
       setNeedsSessionCurrency(true);
+      setLoading(false);
     } catch (err: unknown) {
+      pendingSignUpRef.current = false;
+      if (auth.currentUser) {
+        setUser(auth.currentUser);
+        if (!getStoredSessionCurrency(auth.currentUser.uid)) {
+          setSessionCurrency(null);
+          setNeedsSessionCurrency(true);
+        }
+        setLoading(false);
+      }
       setAuthErrorCode(mapFirebaseAuthCode(err));
       throw err;
     }
@@ -218,6 +251,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const logout = async () => {
+    pendingSignUpRef.current = false;
     setAuthErrorCode(null);
     clearStoredSessionCurrencies();
     setSessionCurrency(null);
@@ -225,12 +259,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     await signOut(auth);
   };
 
-  const getIdToken = async () => {
+  const getIdToken = useCallback(async (forceRefresh = false) => {
     if (!auth.currentUser) {
       throw new Error('No authenticated user session.');
     }
-    return auth.currentUser.getIdToken();
-  };
+    return auth.currentUser.getIdToken(Boolean(forceRefresh));
+  }, []);
 
   return (
     <AuthContext.Provider

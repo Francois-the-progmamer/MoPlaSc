@@ -301,6 +301,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
 
   const [saving, setSaving] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const [confirmDeleteDebt, setConfirmDeleteDebt] = useState<Debt | null>(null);
   const [confirmDeleteContact, setConfirmDeleteContact] = useState<Contact | null>(null);
@@ -447,6 +448,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
   );
 
   const openNewContactModal = () => {
+    setModalError(null);
     setEditingContact(null);
     setCName('');
     setCEmail('');
@@ -460,6 +462,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
   };
 
   const openEditContactModal = (contact: Contact) => {
+    setModalError(null);
     setEditingContact(contact);
     setCName(contact.name);
     setCEmail(contact.email || '');
@@ -473,6 +476,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
   };
 
   const openNewDebtModal = (presetContactId?: number) => {
+    setModalError(null);
     setEditingDebt(null);
     setDContactId(
       presetContactId
@@ -498,6 +502,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
   };
 
   const openEditDebtModal = (debt: Debt) => {
+    setModalError(null);
     const debtCurr = debt.currency || currency;
     const isZero = debtCurr === 'RWF' || debtCurr === 'JPY';
     setEditingDebt(debt);
@@ -521,6 +526,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
   };
 
   const openPayModal = (debt: Debt, instId: number | null, defaultAmount: number) => {
+    setModalError(null);
     const debtCurr = debt.currency || currency;
     const isZero = debtCurr === 'RWF' || debtCurr === 'JPY';
     setPayTargetDebt(debt);
@@ -543,7 +549,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
   const handleSaveContact = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
-    setLocalError(null);
+    setModalError(null);
     try {
       const payload = {
         name: cName,
@@ -562,7 +568,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
       }
       setContactModalOpen(false);
     } catch (err: unknown) {
-      setLocalError(err instanceof Error ? err.message : d.errorSaveContact);
+      setModalError(err instanceof Error ? err.message : d.errorSaveContact);
     } finally {
       setSaving(false);
     }
@@ -572,7 +578,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
     e.preventDefault();
     if (!dContactId) return;
     setSaving(true);
-    setLocalError(null);
+    setModalError(null);
     try {
       if (editingDebt) {
         await onUpdateDebt(editingDebt.id, {
@@ -610,7 +616,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
       setDebtModalOpen(false);
       setEditingDebt(null);
     } catch (err: unknown) {
-      setLocalError(err instanceof Error ? err.message : d.errorSaveDebt);
+      setModalError(err instanceof Error ? err.message : d.errorSaveDebt);
     } finally {
       setSaving(false);
     }
@@ -623,7 +629,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
     const remaining = toNumber(payTargetDebt.remainingAmount);
     if (amt <= 0) return;
     if (amt > remaining + 0.01) {
-      setLocalError(
+      setModalError(
         tr(d.overpaymentErr, {
           remaining: formatCurrency(remaining, payTargetDebt.currency || currency, locale),
         })
@@ -631,7 +637,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
       return;
     }
     setSaving(true);
-    setLocalError(null);
+    setModalError(null);
     try {
       await onRecordPayment(payTargetDebt.id, {
         amount: amt,
@@ -644,7 +650,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
       });
       setPayModalOpen(false);
     } catch (err: unknown) {
-      setLocalError(err instanceof Error ? err.message : d.errorRecordPayment);
+      setModalError(err instanceof Error ? err.message : d.errorRecordPayment);
     } finally {
       setSaving(false);
     }
@@ -654,7 +660,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
     e.preventDefault();
     if (!activeDebt) return;
     setGeneratingDraft(true);
-    setLocalError(null);
+    setModalError(null);
     try {
       await onGenerateRepaymentDraft(activeDebt.id, {
         channel: draftChannel,
@@ -664,7 +670,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
       setDraftModalOpen(false);
       setDraftContext('');
     } catch (err: unknown) {
-      setLocalError(err instanceof Error ? err.message : d.errorGenerateDraft);
+      setModalError(err instanceof Error ? err.message : d.errorGenerateDraft);
     } finally {
       setGeneratingDraft(false);
     }
@@ -699,28 +705,47 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
   };
 
   const handleDownloadAttachment = async (docId: number) => {
-    const doc = await apiRequest<{ fileName: string; mimeType: string; contentBase64: string }>(
-      `/api/documents/${docId}/download`,
-      getIdToken,
-      {},
-      activeHouseholdId
-    );
-    const bin = atob(doc.contentBase64);
-    const arr = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    const blob = new Blob([arr], { type: doc.mimeType });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = doc.fileName;
-    a.click();
-    URL.revokeObjectURL(url);
+    setLocalError(null);
+    try {
+      const doc = await apiRequest<{ fileName: string; mimeType: string; contentBase64: string }>(
+        `/api/documents/${docId}/download`,
+        getIdToken,
+        {},
+        activeHouseholdId
+      );
+      const safeMimes = new Set([
+        'application/pdf',
+        'image/png',
+        'image/jpeg',
+        'image/webp',
+        'text/csv',
+        'text/plain',
+        'application/vnd.ms-excel',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      ]);
+      const safeMime = safeMimes.has(doc.mimeType)
+        ? doc.mimeType
+        : 'application/octet-stream';
+      const bin = atob(doc.contentBase64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      const blob = new Blob([arr], { type: safeMime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = doc.fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      setLocalError(err instanceof Error ? err.message : dict.errors.generic);
+    }
   };
 
   const handleCreateDebtReservation = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeDebt || !resAccountId) return;
     setSaving(true);
+    setModalError(null);
     try {
       await onCreateReservation({
         accountId: Number(resAccountId),
@@ -733,6 +758,8 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
         notes: `${d.reserveNotePrefix} ${activeDebtContact?.name || d.contactLabel}`,
       });
       setReserveModalOpen(false);
+    } catch (err: unknown) {
+      setModalError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setSaving(false);
     }
@@ -741,10 +768,14 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
   const handleCopyDraft = async (draft: RepaymentMessageDraft) => {
     if (draft.status !== 'approved' && draft.status !== 'shared') return;
     const text = draft.subject ? `${draft.subject}\n\n${draft.messageBody}` : draft.messageBody;
-    await navigator.clipboard.writeText(text);
-    setCopiedId(draft.id);
-    setTimeout(() => setCopiedId(null), 1800);
-    await onMarkDraftShared(draft.id);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(draft.id);
+      setTimeout(() => setCopiedId(null), 1800);
+      await onMarkDraftShared(draft.id);
+    } catch (err: unknown) {
+      setLocalError(err instanceof Error ? err.message : dict.errors.generic);
+    }
   };
 
   return (
@@ -1027,6 +1058,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
                           <button
                             type="button"
                             onClick={() => {
+                              setModalError(null);
                               setDraftChannel(activeDebtContact?.preferredChannel || 'whatsapp');
                               setDraftTone(
                                 activeDebt.dueDate < todayIso ? 'firm' : 'friendly'
@@ -1045,6 +1077,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
                             <button
                               type="button"
                               onClick={() => {
+                                setModalError(null);
                                 const dCurr = activeDebt.currency || currency;
                                 const isZero = dCurr === 'RWF' || dCurr === 'JPY';
                                 setResAmount(
@@ -1300,14 +1333,18 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
                                       <button
                                         type="button"
                                         onClick={async () => {
-                                          await onUpdateDraftContent(draft.id, {
-                                            subject:
-                                              draft.channel === 'email'
-                                                ? editDraftSubject
-                                                : null,
-                                            messageBody: editDraftBody,
-                                          });
-                                          setEditingDraftId(null);
+                                          try {
+                                            await onUpdateDraftContent(draft.id, {
+                                              subject:
+                                                draft.channel === 'email'
+                                                  ? editDraftSubject
+                                                  : null,
+                                              messageBody: editDraftBody,
+                                            });
+                                            setEditingDraftId(null);
+                                          } catch {
+                                            // Surfaced via top banner
+                                          }
                                         }}
                                         className={primaryBtnClassName}
                                       >
@@ -1345,7 +1382,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
                                     )}
                                     <button
                                       type="button"
-                                      onClick={() => onDismissDraft(draft.id)}
+                                      onClick={() => void onDismissDraft(draft.id).catch(() => {})}
                                       className="text-xs text-slate-500 hover:text-rose-600 cursor-pointer"
                                     >
                                       {tc.dismiss}
@@ -1356,7 +1393,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
                                     {draft.status === 'pending_approval' ? (
                                       <button
                                         type="button"
-                                        onClick={() => onApproveDraft(draft.id)}
+                                        onClick={() => void onApproveDraft(draft.id).catch(() => {})}
                                         className={`${primaryBtnClassName} inline-flex items-center gap-1.5 text-xs py-1.5 px-3`}
                                       >
                                         <ShieldCheck className="w-3.5 h-3.5" />
@@ -1366,7 +1403,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
                                       <>
                                         <button
                                           type="button"
-                                          onClick={() => handleCopyDraft(draft)}
+                                          onClick={() => void handleCopyDraft(draft)}
                                           className={`${secondaryBtnClassName} inline-flex items-center gap-1.5 text-xs py-1.5 px-3`}
                                         >
                                           {copiedId === draft.id ? (
@@ -1381,7 +1418,9 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
                                             href={shareHref}
                                             target="_blank"
                                             rel="noopener noreferrer"
-                                            onClick={() => onMarkDraftShared(draft.id)}
+                                            onClick={() =>
+                                              void onMarkDraftShared(draft.id).catch(() => {})
+                                            }
                                             className={`${primaryBtnClassName} inline-flex items-center gap-1.5 text-xs py-1.5 px-3`}
                                           >
                                             <Send className="w-3.5 h-3.5" />
@@ -1798,7 +1837,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
                       <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                         <button
                           type="button"
-                          onClick={() => onDismissDraft(draft.id)}
+                          onClick={() => void onDismissDraft(draft.id).catch(() => {})}
                           className="text-xs text-slate-500 hover:text-rose-600 cursor-pointer"
                         >
                           {tc.dismiss}
@@ -1807,7 +1846,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
                           {!approvedOrShared ? (
                             <button
                               type="button"
-                              onClick={() => onApproveDraft(draft.id)}
+                              onClick={() => void onApproveDraft(draft.id).catch(() => {})}
                               className={`${primaryBtnClassName} text-xs py-1.5 px-3`}
                             >
                               {d.approveForSharingBtn}
@@ -1816,7 +1855,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
                             <>
                               <button
                                 type="button"
-                                onClick={() => handleCopyDraft(draft)}
+                                onClick={() => void handleCopyDraft(draft)}
                                 className={`${secondaryBtnClassName} text-xs py-1.5 px-3`}
                               >
                                 {copiedId === draft.id ? d.copied : d.copyBtn}
@@ -1826,7 +1865,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
                                   href={shareHref}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  onClick={() => onMarkDraftShared(draft.id)}
+                                  onClick={() => void onMarkDraftShared(draft.id).catch(() => {})}
                                   className={`${primaryBtnClassName} text-xs py-1.5 px-3`}
                                 >
                                   {tr(d.openChannelBtn, { channel: channelLabel })}
@@ -1847,7 +1886,10 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
       {/* Contact Modal */}
       <Modal
         open={contactModalOpen}
-        onClose={() => setContactModalOpen(false)}
+        onClose={() => {
+          setModalError(null);
+          setContactModalOpen(false);
+        }}
         title={editingContact ? d.editContactTitle : d.addContactTitle}
       >
         <form onSubmit={handleSaveContact} className="space-y-4">
@@ -1950,10 +1992,21 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
               className={inputClassName}
             />
           </div>
+          {modalError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {modalError}
+            </div>
+          )}
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setContactModalOpen(false)}
+              onClick={() => {
+                setModalError(null);
+                setContactModalOpen(false);
+              }}
               className={secondaryBtnClassName}
             >
               {tc.cancel}
@@ -1969,6 +2022,7 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
       <Modal
         open={debtModalOpen}
         onClose={() => {
+          setModalError(null);
           setDebtModalOpen(false);
           setEditingDebt(null);
         }}
@@ -2143,10 +2197,20 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
             />
           </div>
 
+          {modalError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {modalError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
               onClick={() => {
+                setModalError(null);
                 setDebtModalOpen(false);
                 setEditingDebt(null);
               }}
@@ -2168,7 +2232,10 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
       {/* Record Repayment Modal */}
       <Modal
         open={payModalOpen}
-        onClose={() => setPayModalOpen(false)}
+        onClose={() => {
+          setModalError(null);
+          setPayModalOpen(false);
+        }}
         title={d.recordPaymentModalTitle}
       >
         <form onSubmit={handleSavePayment} className="space-y-4">
@@ -2287,10 +2354,22 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
             />
           </div>
 
+          {modalError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {modalError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setPayModalOpen(false)}
+              onClick={() => {
+                setModalError(null);
+                setPayModalOpen(false);
+              }}
               className={secondaryBtnClassName}
             >
               {tc.cancel}
@@ -2305,7 +2384,10 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
       {/* AI Draft Message Generator Modal */}
       <Modal
         open={draftModalOpen}
-        onClose={() => setDraftModalOpen(false)}
+        onClose={() => {
+          setModalError(null);
+          setDraftModalOpen(false);
+        }}
         title={d.draftModalTitle}
         subtitle={d.draftModalSubtitle2}
       >
@@ -2354,10 +2436,22 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
             />
           </div>
 
+          {modalError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {modalError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setDraftModalOpen(false)}
+              onClick={() => {
+                setModalError(null);
+                setDraftModalOpen(false);
+              }}
               className={secondaryBtnClassName}
             >
               {tc.cancel}
@@ -2372,7 +2466,10 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
       {/* Reserve Funds for Debt Repayment Modal */}
       <Modal
         open={reserveModalOpen}
-        onClose={() => setReserveModalOpen(false)}
+        onClose={() => {
+          setModalError(null);
+          setReserveModalOpen(false);
+        }}
         title={d.reserveModalTitle}
         subtitle={d.reserveModalSubtitle}
       >
@@ -2424,10 +2521,22 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
               className={`${inputClassName} font-mono-num`}
             />
           </div>
+          {modalError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {modalError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setReserveModalOpen(false)}
+              onClick={() => {
+                setModalError(null);
+                setReserveModalOpen(false);
+              }}
               className={secondaryBtnClassName}
             >
               {tc.cancel}
@@ -2447,6 +2556,8 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
           setDeletingTarget(true);
           try {
             await onDeleteDebt(confirmDeleteDebt.id);
+            setConfirmDeleteDebt(null);
+          } catch {
             setConfirmDeleteDebt(null);
           } finally {
             setDeletingTarget(false);
@@ -2476,6 +2587,8 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
           try {
             await onDeleteContact(confirmDeleteContact.id);
             setConfirmDeleteContact(null);
+          } catch {
+            setConfirmDeleteContact(null);
           } finally {
             setDeletingTarget(false);
           }
@@ -2495,6 +2608,8 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
           setDeletingTarget(true);
           try {
             await onDeleteAttachment(confirmDeleteAttachment.id);
+            setConfirmDeleteAttachment(null);
+          } catch {
             setConfirmDeleteAttachment(null);
           } finally {
             setDeletingTarget(false);
@@ -2518,6 +2633,8 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
               confirmDeletePayment.payment.debtId,
               confirmDeletePayment.payment.id
             );
+            setConfirmDeletePayment(null);
+          } catch {
             setConfirmDeletePayment(null);
           } finally {
             setDeletingTarget(false);

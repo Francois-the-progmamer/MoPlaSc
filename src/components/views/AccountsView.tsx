@@ -73,6 +73,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   const [isShared, setIsShared] = useState(true);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
   const [confirmDeleteAcc, setConfirmDeleteAcc] = useState<Account | null>(null);
   const [deletingAcc, setDeletingAcc] = useState(false);
 
@@ -139,6 +140,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   }, [data.accounts, reservedByAccount, currency]);
 
   function openCreateModal() {
+    setLocalError(null);
     setEditing(null);
     setName('');
     setInstitution('');
@@ -152,6 +154,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   }
 
   function openEditModal(acc: Account) {
+    setLocalError(null);
     setEditing(acc);
     setName(acc.name);
     setInstitution(acc.institution);
@@ -174,6 +177,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
     e.preventDefault();
     if (!user) return;
     setSaving(true);
+    setLocalError(null);
     try {
       const encryptedNotes = notes.trim()
         ? await encryptSensitiveNote(user.uid, notes.trim())
@@ -200,6 +204,8 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
         });
       }
       setModalOpen(false);
+    } catch (err: unknown) {
+      setLocalError(err instanceof Error ? err.message : dict.errors.generic);
     } finally {
       setSaving(false);
     }
@@ -503,10 +509,22 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
             <span>{dict.accounts.shareWithHousehold}</span>
           </label>
 
+          {localError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300"
+            >
+              {localError}
+            </div>
+          )}
+
           <div className="flex items-center justify-end gap-3 pt-2">
             <button
               type="button"
-              onClick={() => setModalOpen(false)}
+              onClick={() => {
+                setLocalError(null);
+                setModalOpen(false);
+              }}
               className={secondaryBtnClassName}
             >
               {dict.common.cancel}
@@ -530,6 +548,8 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
           setDeletingAcc(true);
           try {
             await onDeleteAccount(confirmDeleteAcc.id);
+            setConfirmDeleteAcc(null);
+          } catch {
             setConfirmDeleteAcc(null);
           } finally {
             setDeletingAcc(false);

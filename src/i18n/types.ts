@@ -211,6 +211,7 @@ export interface TranslationDictionary {
     forgotPasswordLink: string;
     backToLoginLink: string;
     sendResetBtn: string;
+    sendingResetBtn: string;
     resetEmailSentMsg: string;
     logInBtn: string;
     loggingInBtn: string;
@@ -237,6 +238,7 @@ export interface TranslationDictionary {
     footerRights: string;
     errors: {
       invalidEmail: string;
+      missingPassword: string;
       passwordTooShort: string;
       passwordMismatch: string;
       nameRequired: string;
@@ -245,6 +247,10 @@ export interface TranslationDictionary {
       weakPassword: string;
       tooManyRequests: string;
       popupClosed: string;
+      popupBlocked: string;
+      unauthorizedDomain: string;
+      networkError: string;
+      userDisabled: string;
       emailAuthDisabled: string;
       genericAuth: string;
     };
