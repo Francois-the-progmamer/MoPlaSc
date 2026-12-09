@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Lock, Pencil, Plus, Trash2, Users } from 'lucide-react';
+import { Lock, Pencil, Plus, ShieldAlert, ShieldCheck, Trash2, Users } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { SUPPORTED_CURRENCIES, convertCurrency } from '../../lib/currency';
 import { decryptSensitiveNote, encryptSensitiveNote } from '../../lib/encryption';
-import { formatCurrency, toNumber } from '../../lib/formatters';
+import { formatCurrency, formatDateShort, toNumber } from '../../lib/formatters';
 import { Account, AccountType, WorkspaceData } from '../../types/finance';
 import {
   ConfirmDialog,
@@ -43,6 +43,7 @@ interface AccountsViewProps {
     }
   ) => Promise<void>;
   onDeleteAccount: (id: number) => Promise<void>;
+  onOpenReconciliation?: () => void;
   openAddSignal?: number;
 }
 
@@ -53,6 +54,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
   onCreateAccount,
   onUpdateAccount,
   onDeleteAccount,
+  onOpenReconciliation,
   openAddSignal = 0,
 }) => {
   const { user } = useAuth();
@@ -359,21 +361,49 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
                   )}
                 </div>
 
-                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                  <span className="inline-flex items-center gap-1.5">
-                    {acc.isShared ? (
-                      <>
-                        <Users className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                        <span>{dict.accounts.sharedWithHouseholdBadge}</span>
-                      </>
+                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2 text-xs text-slate-500 dark:text-slate-400">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5">
+                      {acc.isShared ? (
+                        <>
+                          <Users className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                          <span>{dict.accounts.sharedWithHouseholdBadge}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="w-3.5 h-3.5 text-slate-500" />
+                          <span>{dict.accounts.privateToOwnerBadge}</span>
+                        </>
+                      )}
+                    </span>
+                    <span>{acc.currency}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    {acc.lastVerifiedAt ? (
+                      <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+                        <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {tr(dict.smartManual.verifiedOnLabel, {
+                            date: formatDateShort(acc.lastVerifiedAt.slice(0, 10), locale),
+                          })}
+                        </span>
+                      </span>
                     ) : (
-                      <>
-                        <Lock className="w-3.5 h-3.5 text-slate-500" />
-                        <span>{dict.accounts.privateToOwnerBadge}</span>
-                      </>
+                      <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                        <span>{dict.smartManual.unverifiedBadge}</span>
+                      </span>
                     )}
-                  </span>
-                  <span>{acc.currency}</span>
+                    {onOpenReconciliation && (
+                      <button
+                        type="button"
+                        onClick={onOpenReconciliation}
+                        className="font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer shrink-0"
+                      >
+                        {dict.smartManual.verifyAccountBtn}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </Panel>
             );

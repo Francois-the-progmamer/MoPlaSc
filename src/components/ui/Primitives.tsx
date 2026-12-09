@@ -71,8 +71,9 @@ export const Modal: React.FC<{
   onClose: () => void;
   title: string;
   subtitle?: string;
+  maxWidth?: string;
   children: React.ReactNode;
-}> = ({ open, onClose, title, subtitle, children }) => {
+}> = ({ open, onClose, title, subtitle, maxWidth = 'max-w-lg', children }) => {
   const { dict } = useLanguage();
 
   useEffect(() => {
@@ -95,7 +96,7 @@ export const Modal: React.FC<{
       aria-labelledby="modal-title"
     >
       <div
-        className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl overflow-hidden"
+        className={`w-full ${maxWidth} bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl overflow-hidden`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-200 dark:border-slate-800">

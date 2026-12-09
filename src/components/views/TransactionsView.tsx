@@ -1,9 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Clock, Download, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import {
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  Download,
+  Layers,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+} from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { translateCategoryName } from '../../i18n';
 import { convertCurrency, sanitizeCsvCell } from '../../lib/currency';
 import { formatCurrency, formatDateShort, toNumber } from '../../lib/formatters';
+import { isSummarizedTransaction } from '../../lib/reconciliation';
 import { Transaction, WorkspaceData } from '../../types/finance';
 import {
   ConfirmDialog,
@@ -21,6 +32,8 @@ interface TransactionsViewProps {
   currentUid: string;
   initialStatusFilter?: 'all' | 'cleared' | 'pending';
   onOpenAdd: () => void;
+  onOpenBatchAdd?: () => void;
+  onOpenWeeklyReview?: () => void;
   onEdit: (tx: Transaction) => void;
   onClearTransaction: (txId: number) => Promise<void>;
   onDelete: (txId: number) => Promise<void>;
@@ -33,6 +46,8 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   currentUid,
   initialStatusFilter = 'all',
   onOpenAdd,
+  onOpenBatchAdd,
+  onOpenWeeklyReview,
   onEdit,
   onClearTransaction,
   onDelete,
@@ -328,6 +343,28 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
               <span>{dict.common.exportCsv}</span>
             </button>
 
+            {canCreate && onOpenBatchAdd && (
+              <button
+                type="button"
+                onClick={onOpenBatchAdd}
+                className={`${secondaryBtnClassName} inline-flex items-center gap-1.5 py-1.5 px-3 text-xs whitespace-nowrap shrink-0`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>{dict.smartManual.openBatchBtn}</span>
+              </button>
+            )}
+
+            {onOpenWeeklyReview && (
+              <button
+                type="button"
+                onClick={onOpenWeeklyReview}
+                className={`${secondaryBtnClassName} inline-flex items-center gap-1.5 py-1.5 px-3 text-xs whitespace-nowrap shrink-0`}
+              >
+                <ClipboardCheck className="w-3.5 h-3.5" />
+                <span>{dict.smartManual.weeklyNavShort}</span>
+              </button>
+            )}
+
             {canCreate && (
               <button
                 type="button"
@@ -453,6 +490,20 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                         <div className="font-medium text-slate-900 dark:text-slate-100">
                           {tx.merchant}
                         </div>
+                        {isSummarizedTransaction(tx) && (
+                          <div className="text-[11px] font-medium text-sky-700 dark:text-sky-400 mt-0.5">
+                            {toNumber(tx.amount) <= 0.009
+                              ? dict.smartManual.summarizedFullyItemized
+                              : tr(dict.smartManual.summarizedRemainingShort, {
+                                  remaining: formatCurrency(tx.amount, txCurrency, locale),
+                                  original: formatCurrency(
+                                    tx.summaryOriginalAmount ?? tx.amount,
+                                    txCurrency,
+                                    locale
+                                  ),
+                                })}
+                          </div>
+                        )}
                         {tx.notes && (
                           <div className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-xs">
                             {tx.notes}

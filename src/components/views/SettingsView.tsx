@@ -43,6 +43,11 @@ interface SettingsViewProps {
     vaultEncryptionEnabled: boolean;
     budgetAlertThreshold: number;
     weeklyDigestEnabled: boolean;
+    dailyCheckinEnabled: boolean;
+    dailyReminderTime: string;
+    weeklyReviewFrequency: 'weekly' | 'biweekly' | 'off';
+    weeklyReviewDay: number;
+    smartRemindersEnabled: boolean;
   }) => Promise<void>;
   onRestoreBackup?: (backupData: unknown) => Promise<void>;
   onLockVault: () => void;
@@ -86,6 +91,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     String(data.profile.budgetAlertThreshold)
   );
   const [weeklyDigest, setWeeklyDigest] = useState(data.profile.weeklyDigestEnabled);
+  const [smartRemindersEnabled, setSmartRemindersEnabled] = useState(
+    data.profile.smartRemindersEnabled
+  );
+  const [dailyCheckinEnabled, setDailyCheckinEnabled] = useState(
+    data.profile.dailyCheckinEnabled
+  );
+  const [dailyReminderTime, setDailyReminderTime] = useState(
+    data.profile.dailyReminderTime || '20:00'
+  );
+  const [weeklyReviewFrequency, setWeeklyReviewFrequency] = useState<'weekly' | 'biweekly' | 'off'>(
+    data.profile.weeklyReviewFrequency || 'weekly'
+  );
+  const [weeklyReviewDay, setWeeklyReviewDay] = useState(
+    typeof data.profile.weeklyReviewDay === 'number' ? data.profile.weeklyReviewDay : 0
+  );
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileSaved, setProfileSaved] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
@@ -109,6 +129,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setLocale(data.profile.locale);
     setBudgetThreshold(String(data.profile.budgetAlertThreshold));
     setWeeklyDigest(data.profile.weeklyDigestEnabled);
+    setSmartRemindersEnabled(data.profile.smartRemindersEnabled);
+    setDailyCheckinEnabled(data.profile.dailyCheckinEnabled);
+    setDailyReminderTime(data.profile.dailyReminderTime || '20:00');
+    setWeeklyReviewFrequency(data.profile.weeklyReviewFrequency || 'weekly');
+    setWeeklyReviewDay(
+      typeof data.profile.weeklyReviewDay === 'number' ? data.profile.weeklyReviewDay : 0
+    );
   }, [data.profile]);
 
   const inspection = useMemo(() => {
@@ -131,6 +158,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         vaultEncryptionEnabled: data.profile.vaultEncryptionEnabled,
         budgetAlertThreshold: Math.min(100, Math.max(10, Number(budgetThreshold) || 85)),
         weeklyDigestEnabled: weeklyDigest,
+        dailyCheckinEnabled,
+        dailyReminderTime,
+        weeklyReviewFrequency,
+        weeklyReviewDay,
+        smartRemindersEnabled,
       });
       setProfileSaved(true);
       setTimeout(() => setProfileSaved(false), 3000);
@@ -404,6 +436,94 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 />
                 <span>{dict.settings.weeklyDigestLabel}</span>
               </label>
+            </div>
+
+            <div className="pt-4 mt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {dict.smartManual.remindersSectionTitle}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  {dict.smartManual.remindersSectionDesc}
+                </p>
+              </div>
+
+              <label className="flex items-center gap-2.5 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={smartRemindersEnabled}
+                  onChange={(e) => setSmartRemindersEnabled(e.target.checked)}
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                />
+                <span>{dict.smartManual.smartRemindersToggle}</span>
+              </label>
+
+              <label className="flex items-center gap-2.5 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dailyCheckinEnabled}
+                  onChange={(e) => setDailyCheckinEnabled(e.target.checked)}
+                  disabled={!smartRemindersEnabled}
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-600 disabled:opacity-50"
+                />
+                <span>{dict.smartManual.dailyCheckinToggle}</span>
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <FieldLabel htmlFor="prof-daily-time">
+                    {dict.smartManual.dailyReminderTimeLabel}
+                  </FieldLabel>
+                  <input
+                    id="prof-daily-time"
+                    type="time"
+                    value={dailyReminderTime}
+                    disabled={!smartRemindersEnabled || !dailyCheckinEnabled}
+                    onChange={(e) => setDailyReminderTime(e.target.value)}
+                    className={`${inputClassName} font-mono-num disabled:opacity-50`}
+                  />
+                </div>
+                <div>
+                  <FieldLabel htmlFor="prof-weekly-freq">
+                    {dict.smartManual.weeklyReviewFreqLabel}
+                  </FieldLabel>
+                  <select
+                    id="prof-weekly-freq"
+                    value={weeklyReviewFrequency}
+                    disabled={!smartRemindersEnabled}
+                    onChange={(e) =>
+                      setWeeklyReviewFrequency(e.target.value as 'weekly' | 'biweekly' | 'off')
+                    }
+                    className={`${inputClassName} disabled:opacity-50`}
+                  >
+                    <option value="weekly">{dict.smartManual.weeklyFreqWeekly}</option>
+                    <option value="biweekly">{dict.smartManual.weeklyFreqBiweekly}</option>
+                    <option value="off">{dict.smartManual.weeklyFreqOff}</option>
+                  </select>
+                </div>
+                <div>
+                  <FieldLabel htmlFor="prof-weekly-day">
+                    {dict.smartManual.weeklyReviewDayLabel}
+                  </FieldLabel>
+                  <select
+                    id="prof-weekly-day"
+                    value={weeklyReviewDay}
+                    disabled={!smartRemindersEnabled || weeklyReviewFrequency === 'off'}
+                    onChange={(e) => setWeeklyReviewDay(Number(e.target.value))}
+                    className={`${inputClassName} disabled:opacity-50`}
+                  >
+                    {dict.smartManual.weekdaysFull.map((dayName, idx) => (
+                      <option key={idx} value={idx}>
+                        {dayName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {dict.smartManual.noPressureNote}
+              </p>
             </div>
 
             {profileError && (

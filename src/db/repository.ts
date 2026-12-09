@@ -9,6 +9,7 @@ import {
   categories,
   contacts,
   contributions,
+  dailyCheckins,
   debtInstallments,
   debtPayments,
   debts,
@@ -20,8 +21,10 @@ import {
   repaymentMessageDrafts,
   reservations,
   savingsGoals,
+  transactionTemplates,
   transactions,
   users,
+  weeklyReconciliations,
 } from './schema.ts';
 import {
   canAccessAccount,
@@ -44,6 +47,7 @@ import {
   runForecastProjection,
 } from '../lib/forecasting.ts';
 import type { WorkspaceData } from '../types/finance.ts';
+import { computeSummaryOffset } from '../lib/reconciliation.ts';
 import { syncWorkspaceNotifications } from './notifications-sync.ts';
 
 const DEFAULT_CATEGORIES = [
@@ -272,6 +276,9 @@ export async function getWorkspaceData(
       importBatchRows,
       draftRows,
       messageRows,
+      templateRows,
+      dailyCheckinRows,
+      weeklyReconciliationRows,
     ] = await Promise.all([
       allAccessibleHouseholdIds.length > 0
         ? db
@@ -397,6 +404,31 @@ export async function getWorkspaceData(
           )
         )
         .orderBy(aiMessages.id),
+      db
+        .select()
+        .from(transactionTemplates)
+        .where(eq(transactionTemplates.householdId, householdId))
+        .orderBy(desc(transactionTemplates.usageCount), desc(transactionTemplates.lastUsedAt)),
+      db
+        .select()
+        .from(dailyCheckins)
+        .where(
+          and(
+            eq(dailyCheckins.householdId, householdId),
+            eq(dailyCheckins.userUid, uid)
+          )
+        )
+        .orderBy(desc(dailyCheckins.checkinDate)),
+      db
+        .select()
+        .from(weeklyReconciliations)
+        .where(
+          and(
+            eq(weeklyReconciliations.householdId, householdId),
+            eq(weeklyReconciliations.userUid, uid)
+          )
+        )
+        .orderBy(desc(weeklyReconciliations.weekEnd), desc(weeklyReconciliations.id)),
     ]);
 
     const workspaceMap = new Map(workspaceRows.map((h) => [h.id, h]));
@@ -439,6 +471,7 @@ export async function getWorkspaceData(
     );
     const visibleReminders = reminderRows.filter((rem) => canAccessScopedRecord(rem, uid));
     const visibleDocuments = documentRows.filter((d) => canAccessScopedRecord(d, uid));
+    const visibleTemplates = templateRows.filter((t) => canAccessScopedRecord(t, uid));
 
     const activeNotifications = await syncWorkspaceNotifications({
       householdId,
@@ -483,6 +516,9 @@ export async function getWorkspaceData(
       importBatches: importBatchRows,
       aiDrafts: draftRows,
       aiMessages: messageRows,
+      transactionTemplates: visibleTemplates,
+      dailyCheckins: dailyCheckinRows,
+      weeklyReconciliations: weeklyReconciliationRows,
     };
   } catch (error) {
     if (error instanceof PolicyError) throw error;
@@ -599,6 +635,11 @@ export async function updateUserProfile(
     vaultEncryptionEnabled?: boolean;
     budgetAlertThreshold?: number;
     weeklyDigestEnabled?: boolean;
+    dailyCheckinEnabled?: boolean;
+    dailyReminderTime?: string;
+    weeklyReviewFrequency?: 'weekly' | 'biweekly' | 'off';
+    weeklyReviewDay?: number;
+    smartRemindersEnabled?: boolean;
   }
 ) {
   try {
@@ -1082,6 +1123,10 @@ export async function createTransaction(
     isRecurring?: boolean;
     recurrenceInterval?: string | null;
     notes?: string | null;
+    isSummarized?: boolean;
+    summaryStartDate?: string | null;
+    summaryEndDate?: string | null;
+    deductFromSummaryId?: number | null;
   }
 ) {
   try {
@@ -1221,9 +1266,49 @@ export async function createTransaction(
       }
 
       const resolvedStatus = input.status === 'pending' ? 'pending' : 'cleared';
+      let absorbedFromSummary = 0;
+      let resolvedSummaryId: number | null = null;
+      let effectiveAmountForBalance = input.amount;
 
-      if (resolvedStatus === 'cleared') {
-        const delta = computeBalanceDelta(acc.type, input.type, input.amount);
+      if (
+        resolvedStatus === 'cleared' &&
+        input.type === 'expense' &&
+        !input.isSummarized &&
+        input.deductFromSummaryId
+      ) {
+        const [summaryTx] = await tx
+          .select()
+          .from(transactions)
+          .where(
+            and(
+              eq(transactions.id, input.deductFromSummaryId),
+              eq(transactions.householdId, ctx.householdId),
+              eq(transactions.accountId, acc.id),
+              eq(transactions.type, 'expense'),
+              eq(transactions.status, 'cleared')
+            )
+          )
+          .limit(1);
+
+        if (summaryTx && (summaryTx.isSummarized || summaryTx.source === 'summarized_expense')) {
+          const remaining = parseMoney(summaryTx.amount);
+          if (remaining > 0.009) {
+            const offset = computeSummaryOffset(remaining, input.amount);
+            absorbedFromSummary = offset.absorbed;
+            effectiveAmountForBalance = offset.netAdditionalOutflow;
+            resolvedSummaryId = summaryTx.id;
+            await tx
+              .update(transactions)
+              .set({
+                amount: toMoneyString(offset.nextSummaryRemaining),
+              })
+              .where(eq(transactions.id, summaryTx.id));
+          }
+        }
+      }
+
+      if (resolvedStatus === 'cleared' && effectiveAmountForBalance > 0) {
+        const delta = computeBalanceDelta(acc.type, input.type, effectiveAmountForBalance);
         const nextBalance = parseMoney(acc.balance) + delta;
 
         await tx
@@ -1236,6 +1321,7 @@ export async function createTransaction(
       const resolvedScope =
         input.scope === 'shared' && acc.isShared ? 'shared' : 'personal';
 
+      const isSummarizedTx = Boolean(input.isSummarized) && input.type === 'expense';
       const [created] = await tx
         .insert(transactions)
         .values({
@@ -1245,7 +1331,9 @@ export async function createTransaction(
           createdByUid: uid,
           memberName: ctx.user.displayName,
           scope: resolvedScope,
-          source: input.source || (input.type === 'transfer' ? 'external_transfer' : 'manual'),
+          source: isSummarizedTx
+            ? 'summarized_expense'
+            : input.source || (input.type === 'transfer' ? 'external_transfer' : 'manual'),
           type: input.type,
           amount: toMoneyString(input.amount),
           merchant: input.merchant.trim(),
@@ -1254,6 +1342,13 @@ export async function createTransaction(
           isRecurring: Boolean(input.isRecurring),
           recurrenceInterval: input.recurrenceInterval ?? null,
           notes: input.notes ?? null,
+          isSummarized: isSummarizedTx,
+          summaryStartDate: isSummarizedTx ? input.summaryStartDate ?? input.date : null,
+          summaryEndDate: isSummarizedTx ? input.summaryEndDate ?? input.date : null,
+          summaryOriginalAmount: isSummarizedTx ? toMoneyString(input.amount) : null,
+          deductedFromSummaryId: resolvedSummaryId,
+          absorbedSummaryAmount:
+            absorbedFromSummary > 0 ? toMoneyString(absorbedFromSummary) : null,
         })
         .returning();
 
@@ -1410,11 +1505,34 @@ export async function updateTransaction(
             .from(accounts)
             .where(eq(accounts.id, existing.accountId))
             .limit(1);
-          if (oldAcc) {
+          let amountToReverseOnAccount = parseMoney(existing.amount);
+          const absorbedOld = parseMoney(existing.absorbedSummaryAmount);
+          if (existing.deductedFromSummaryId && absorbedOld > 0) {
+            const [parentSummary] = await tx
+              .select()
+              .from(transactions)
+              .where(
+                and(
+                  eq(transactions.id, existing.deductedFromSummaryId),
+                  eq(transactions.householdId, ctx.householdId)
+                )
+              )
+              .limit(1);
+            if (parentSummary) {
+              await tx
+                .update(transactions)
+                .set({
+                  amount: toMoneyString(parseMoney(parentSummary.amount) + absorbedOld),
+                })
+                .where(eq(transactions.id, parentSummary.id));
+              amountToReverseOnAccount = Math.max(0, amountToReverseOnAccount - absorbedOld);
+            }
+          }
+          if (oldAcc && amountToReverseOnAccount > 0) {
             const reverseDelta = -computeBalanceDelta(
               oldAcc.type,
               existing.type,
-              parseMoney(existing.amount)
+              amountToReverseOnAccount
             );
             addBalanceDelta(oldAcc.id, reverseDelta);
           }
@@ -1548,6 +1666,15 @@ export async function updateTransaction(
           isRecurring: Boolean(input.isRecurring),
           recurrenceInterval: input.recurrenceInterval ?? null,
           notes: cleanNotes || null,
+          deductedFromSummaryId: null,
+          absorbedSummaryAmount: null,
+          ...(existing.isSummarized
+            ? {
+                summaryOriginalAmount: toMoneyString(
+                  Math.max(input.amount, parseMoney(existing.summaryOriginalAmount))
+                ),
+              }
+            : {}),
         })
         .where(eq(transactions.id, existing.id))
         .returning();
@@ -1649,11 +1776,35 @@ export async function deleteTransaction(
           .where(eq(accounts.id, existing.accountId))
           .limit(1);
 
-        if (acc) {
+        let amountToReverse = parseMoney(existing.amount);
+        const absorbedOld = parseMoney(existing.absorbedSummaryAmount);
+        if (existing.deductedFromSummaryId && absorbedOld > 0) {
+          const [parentSummary] = await tx
+            .select()
+            .from(transactions)
+            .where(
+              and(
+                eq(transactions.id, existing.deductedFromSummaryId),
+                eq(transactions.householdId, ctx.householdId)
+              )
+            )
+            .limit(1);
+          if (parentSummary) {
+            await tx
+              .update(transactions)
+              .set({
+                amount: toMoneyString(parseMoney(parentSummary.amount) + absorbedOld),
+              })
+              .where(eq(transactions.id, parentSummary.id));
+            amountToReverse = Math.max(0, amountToReverse - absorbedOld);
+          }
+        }
+
+        if (acc && amountToReverse > 0) {
           const reverseDelta = -computeBalanceDelta(
             acc.type,
             existing.type,
-            parseMoney(existing.amount)
+            amountToReverse
           );
           await tx
             .update(accounts)

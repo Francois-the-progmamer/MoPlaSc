@@ -69,6 +69,16 @@ import {
   updateRepaymentDraftContent,
   updateReservation,
 } from './src/db/modules-repository.ts';
+import {
+  bumpTemplateUsage,
+  completeWeeklyReconciliation,
+  createTransactionBatch,
+  createTransactionTemplate,
+  deleteTransactionTemplate,
+  recordDailyCheckin,
+  verifyAccountBalanceWithAdjustment,
+  type BatchTransactionItemInput,
+} from './src/db/smart-manual-repository.ts';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -177,6 +187,11 @@ app.patch('/api/profile', requireAuth, async (req: AuthRequest, res: Response) =
       vaultEncryptionEnabled,
       budgetAlertThreshold,
       weeklyDigestEnabled,
+      dailyCheckinEnabled,
+      dailyReminderTime,
+      weeklyReviewFrequency,
+      weeklyReviewDay,
+      smartRemindersEnabled,
     } = req.body ?? {};
 
     const updated = await updateUserProfile(uid, {
@@ -200,6 +215,21 @@ app.patch('/api/profile', requireAuth, async (req: AuthRequest, res: Response) =
         ? { budgetAlertThreshold: Math.round(budgetAlertThreshold) }
         : {}),
       ...(typeof weeklyDigestEnabled === 'boolean' ? { weeklyDigestEnabled } : {}),
+      ...(typeof dailyCheckinEnabled === 'boolean' ? { dailyCheckinEnabled } : {}),
+      ...(typeof dailyReminderTime === 'string' && /^\d{2}:\d{2}$/.test(dailyReminderTime)
+        ? { dailyReminderTime }
+        : {}),
+      ...(typeof weeklyReviewFrequency === 'string' &&
+      ['weekly', 'biweekly', 'off'].includes(weeklyReviewFrequency)
+        ? { weeklyReviewFrequency: weeklyReviewFrequency as 'weekly' | 'biweekly' | 'off' }
+        : {}),
+      ...(typeof weeklyReviewDay === 'number' &&
+      Number.isInteger(weeklyReviewDay) &&
+      weeklyReviewDay >= 0 &&
+      weeklyReviewDay <= 6
+        ? { weeklyReviewDay }
+        : {}),
+      ...(typeof smartRemindersEnabled === 'boolean' ? { smartRemindersEnabled } : {}),
     });
 
     res.json(updated);
@@ -463,6 +493,10 @@ app.post('/api/transactions', requireAuth, async (req: AuthRequest, res: Respons
       isRecurring,
       recurrenceInterval,
       notes,
+      isSummarized,
+      summaryStartDate,
+      summaryEndDate,
+      deductFromSummaryId,
     } = req.body ?? {};
 
     const numAccountId = parsePositiveInt(accountId);
@@ -497,10 +531,227 @@ app.post('/api/transactions', requireAuth, async (req: AuthRequest, res: Respons
       isRecurring: Boolean(isRecurring),
       recurrenceInterval: typeof recurrenceInterval === 'string' ? recurrenceInterval : null,
       notes: typeof notes === 'string' ? notes.slice(0, 1000) : null,
+      isSummarized: Boolean(isSummarized) && safeType === 'expense',
+      summaryStartDate:
+        typeof summaryStartDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(summaryStartDate)
+          ? summaryStartDate
+          : null,
+      summaryEndDate:
+        typeof summaryEndDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(summaryEndDate)
+          ? summaryEndDate
+          : null,
+      deductFromSummaryId: parsePositiveInt(deductFromSummaryId),
     });
     res.status(201).json(created);
   } catch (error) {
     handleError(res, error, 'Failed to record transaction.');
+  }
+});
+
+app.post('/api/transactions/batch', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const { uid, email, householdId } = getIdentity(req);
+    const { rows, markDailyCheckinDate } = req.body ?? {};
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return res.status(400).json({ error: 'At least one transaction row is required.' });
+    }
+    const sanitized: BatchTransactionItemInput[] = [];
+    for (const raw of rows.slice(0, 50)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const numAccId = parsePositiveInt(raw.accountId);
+      const numAmt = Number(raw.amount);
+      const merchant = typeof raw.merchant === 'string' ? raw.merchant.trim().slice(0, 100) : '';
+      const safeType =
+        raw.type === 'income' || raw.type === 'transfer' ? raw.type : 'expense';
+      const safeDate =
+        typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)
+          ? raw.date
+          : new Date().toISOString().slice(0, 10);
+      if (!numAccId || !Number.isFinite(numAmt) || numAmt <= 0 || !merchant) {
+        return res.status(400).json({
+          error: 'Each row must include a valid account, positive amount, and description.',
+        });
+      }
+      sanitized.push({
+        accountId: numAccId,
+        toAccountId: safeType === 'transfer' ? parsePositiveInt(raw.toAccountId) : null,
+        categoryId: parsePositiveInt(raw.categoryId),
+        type: safeType,
+        amount: numAmt,
+        merchant,
+        date: safeDate,
+        status: raw.status === 'pending' ? 'pending' : 'cleared',
+        scope: raw.scope === 'shared' ? 'shared' : 'personal',
+        notes: typeof raw.notes === 'string' ? raw.notes.slice(0, 500) : null,
+        deductFromSummaryId: parsePositiveInt(raw.deductFromSummaryId),
+      });
+    }
+    const result = await createTransactionBatch(uid, email, householdId, sanitized, {
+      markDailyCheckinDate:
+        typeof markDailyCheckinDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(markDailyCheckinDate)
+          ? markDailyCheckinDate
+          : undefined,
+    });
+    res.status(201).json(result);
+  } catch (error) {
+    handleError(res, error, 'Failed to record batch transactions.');
+  }
+});
+
+app.post('/api/templates', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const { uid, email, householdId } = getIdentity(req);
+    const { name, type, accountId, toAccountId, categoryId, amount, merchant, notes, scope } =
+      req.body ?? {};
+    if (typeof name !== 'string' || !name.trim() || typeof merchant !== 'string' || !merchant.trim()) {
+      return res.status(400).json({ error: 'Template name and description are required.' });
+    }
+    const safeType = type === 'income' || type === 'transfer' ? type : 'expense';
+    const numAmt = Number(amount);
+    const created = await createTransactionTemplate(uid, email, householdId, {
+      name: name.slice(0, 60),
+      type: safeType,
+      accountId: parsePositiveInt(accountId),
+      toAccountId: parsePositiveInt(toAccountId),
+      categoryId: parsePositiveInt(categoryId),
+      amount: Number.isFinite(numAmt) && numAmt > 0 ? numAmt : null,
+      merchant: merchant.slice(0, 100),
+      notes: typeof notes === 'string' ? notes.slice(0, 500) : null,
+      scope: scope === 'shared' ? 'shared' : 'personal',
+    });
+    res.status(201).json(created);
+  } catch (error) {
+    handleError(res, error, 'Failed to save transaction template.');
+  }
+});
+
+app.post('/api/templates/:id/use', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const { uid, email, householdId } = getIdentity(req);
+    const templateId = parsePositiveInt(req.params.id);
+    if (!templateId) {
+      return res.status(400).json({ error: 'Invalid template ID.' });
+    }
+    const updated = await bumpTemplateUsage(uid, email, householdId, templateId);
+    res.json(updated);
+  } catch (error) {
+    handleError(res, error, 'Failed to update template usage.');
+  }
+});
+
+app.delete('/api/templates/:id', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const { uid, email, householdId } = getIdentity(req);
+    const templateId = parsePositiveInt(req.params.id);
+    if (!templateId) {
+      return res.status(400).json({ error: 'Invalid template ID.' });
+    }
+    const result = await deleteTransactionTemplate(uid, email, householdId, templateId);
+    res.json(result);
+  } catch (error) {
+    handleError(res, error, 'Failed to delete transaction template.');
+  }
+});
+
+app.post('/api/checkins/daily', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const { uid, email, householdId } = getIdentity(req);
+    const { checkinDate, status, activityCount } = req.body ?? {};
+    const safeDate =
+      typeof checkinDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(checkinDate)
+        ? checkinDate
+        : new Date().toISOString().slice(0, 10);
+    const safeStatus =
+      status === 'recorded' || status === 'no_activity' || status === 'snoozed' || status === 'skipped'
+        ? status
+        : 'no_activity';
+    const result = await recordDailyCheckin(uid, email, householdId, {
+      checkinDate: safeDate,
+      status: safeStatus,
+      activityCount: typeof activityCount === 'number' && Number.isFinite(activityCount) ? activityCount : 0,
+    });
+    res.status(201).json(result);
+  } catch (error) {
+    handleError(res, error, 'Failed to save daily check-in.');
+  }
+});
+
+app.post('/api/reconciliation/verify-account', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const { uid, email, householdId } = getIdentity(req);
+    const {
+      accountId,
+      actualBalance,
+      resolution,
+      summaryStartDate,
+      summaryEndDate,
+      categoryId,
+      merchant,
+      notes,
+    } = req.body ?? {};
+    const numAccountId = parsePositiveInt(accountId);
+    const numActual = Number(actualBalance);
+    if (!numAccountId || !Number.isFinite(numActual)) {
+      return res.status(400).json({ error: 'Valid account and actual balance are required.' });
+    }
+    const safeResolution =
+      resolution === 'balance_adjustment' || resolution === 'summarized_expense'
+        ? resolution
+        : 'verify_only';
+    const result = await verifyAccountBalanceWithAdjustment(uid, email, householdId, {
+      accountId: numAccountId,
+      actualBalance: numActual,
+      resolution: safeResolution,
+      summaryStartDate:
+        typeof summaryStartDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(summaryStartDate)
+          ? summaryStartDate
+          : undefined,
+      summaryEndDate:
+        typeof summaryEndDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(summaryEndDate)
+          ? summaryEndDate
+          : undefined,
+      categoryId: parsePositiveInt(categoryId),
+      merchant: typeof merchant === 'string' ? merchant.slice(0, 100) : undefined,
+      notes: typeof notes === 'string' ? notes.slice(0, 500) : null,
+    });
+    res.status(201).json(result);
+  } catch (error) {
+    handleError(res, error, 'Failed to verify account balance.');
+  }
+});
+
+app.post('/api/reconciliation/complete', requireAuth, async (req: AuthRequest, res: Response) => {
+  try {
+    const { uid, email, householdId } = getIdentity(req);
+    const {
+      weekStart,
+      weekEnd,
+      status,
+      recordedIncomeTotal,
+      recordedExpenseTotal,
+      accountChecks,
+      differenceTotal,
+      notes,
+    } = req.body ?? {};
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const safeWeekStart =
+      typeof weekStart === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(weekStart) ? weekStart : todayIso;
+    const safeWeekEnd =
+      typeof weekEnd === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(weekEnd) ? weekEnd : todayIso;
+    const safeStatus = status === 'skipped' ? 'skipped' : 'completed';
+    const result = await completeWeeklyReconciliation(uid, email, householdId, {
+      weekStart: safeWeekStart,
+      weekEnd: safeWeekEnd,
+      status: safeStatus,
+      recordedIncomeTotal: Number(recordedIncomeTotal) || 0,
+      recordedExpenseTotal: Number(recordedExpenseTotal) || 0,
+      accountChecks: Array.isArray(accountChecks) ? accountChecks.slice(0, 50) : [],
+      differenceTotal: Number(differenceTotal) || 0,
+      notes: typeof notes === 'string' ? notes.slice(0, 500) : null,
+    });
+    res.status(201).json(result);
+  } catch (error) {
+    handleError(res, error, 'Failed to save weekly review.');
   }
 });
 

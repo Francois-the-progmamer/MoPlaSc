@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { RotateCcw, ShieldAlert, SlidersHorizontal } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { getCurrencyScaleConfig } from '../../lib/currency';
 import {
@@ -8,6 +8,7 @@ import {
   WhatIfParams,
 } from '../../lib/forecasting';
 import { formatCompactCurrency, formatCurrency, toNumber } from '../../lib/formatters';
+import { isSummarizedTransaction } from '../../lib/reconciliation';
 import { WorkspaceData } from '../../types/finance';
 import {
   FieldLabel,
@@ -699,6 +700,14 @@ export const ForecastingView: React.FC<{ data: WorkspaceData }> = ({ data }) => 
           )}
         </Panel>
       </div>
+
+      {(data.transactions.some(isSummarizedTransaction) ||
+        data.accounts.some((a) => !a.lastVerifiedAt)) && (
+        <Panel className="px-4 py-3 flex items-start sm:items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+          <ShieldAlert className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5 sm:mt-0" />
+          <span>{dict.smartManual.manualEstimateNotice}</span>
+        </Panel>
+      )}
     </div>
   );
 };

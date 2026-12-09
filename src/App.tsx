@@ -5,6 +5,7 @@ import { SessionCurrencyView } from './components/auth/SessionCurrencyView';
 import { VaultLockView } from './components/auth/VaultLockView';
 import { AppShell } from './components/layout/AppShell';
 import { AddTransactionModal } from './components/modals/AddTransactionModal';
+import { BatchTransactionModal } from './components/modals/BatchTransactionModal';
 import {
   FieldLabel,
   inputClassName,
@@ -24,6 +25,7 @@ import { ForecastingView } from './components/views/ForecastingView';
 import { GoalsBillsView } from './components/views/GoalsBillsView';
 import { HouseholdView } from './components/views/HouseholdView';
 import { ImportsDocumentsView } from './components/views/ImportsDocumentsView';
+import { ReconciliationView } from './components/views/ReconciliationView';
 import { ReservationsView } from './components/views/ReservationsView';
 import { SettingsView } from './components/views/SettingsView';
 import { TransactionsView } from './components/views/TransactionsView';
@@ -60,6 +62,10 @@ const MoPlaScWorkspace: React.FC = () => {
   const [section, setSection] = useState<NavSection>('dashboard');
   const [txModalOpen, setTxModalOpen] = useState(false);
   const [txModalInitialType, setTxModalInitialType] = useState<'expense' | 'income' | 'transfer'>('expense');
+  const [txModalInitialDate, setTxModalInitialDate] = useState<string | undefined>(undefined);
+  const [txModalInitialAccountId, setTxModalInitialAccountId] = useState<number | undefined>(undefined);
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [batchInitialDate, setBatchInitialDate] = useState<string | undefined>(undefined);
   const [txStatusFilter, setTxStatusFilter] = useState<'all' | 'cleared' | 'pending'>('all');
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [newWsModalOpen, setNewWsModalOpen] = useState(false);
@@ -185,16 +191,28 @@ const MoPlaScWorkspace: React.FC = () => {
     }
   };
 
-  const openNewTxModal = (type: 'expense' | 'income' | 'transfer' = 'expense') => {
+  const openNewTxModal = (
+    type: 'expense' | 'income' | 'transfer' = 'expense',
+    options?: { date?: string; accountId?: number }
+  ) => {
     setEditingTx(null);
     setTxModalInitialType(type);
+    setTxModalInitialDate(options?.date);
+    setTxModalInitialAccountId(options?.accountId);
     setTxModalOpen(true);
   };
 
   const openEditTxModal = (tx: Transaction) => {
     setEditingTx(tx);
     setTxModalInitialType(tx.type);
+    setTxModalInitialDate(undefined);
+    setTxModalInitialAccountId(undefined);
     setTxModalOpen(true);
+  };
+
+  const openBatchModal = (date?: string) => {
+    setBatchInitialDate(date);
+    setBatchModalOpen(true);
   };
 
   const permissions = data.policies[data.role]?.permissions ?? [];
@@ -305,6 +323,21 @@ const MoPlaScWorkspace: React.FC = () => {
             setAddAccountSignal((s) => s + 1);
           }}
           onOpenAddTransaction={(type = 'expense') => openNewTxModal(type)}
+          onOpenBatchAdd={(date) => openBatchModal(date)}
+          onDailyCheckin={async (status) => {
+            const todayIso = new Date().toISOString().slice(0, 10);
+            await runAction(
+              () =>
+                mutate('/api/checkins/daily', 'POST', {
+                  checkinDate: todayIso,
+                  status,
+                  activityCount: 0,
+                }),
+              status === 'no_activity'
+                ? dict.smartManual.dailyNoActivityToast
+                : dict.smartManual.dailySnoozedToast
+            );
+          }}
           onToggleBillPaid={async (id, monthKey) => {
             await runAction(() =>
               mutate(`/api/bills/${id}/toggle-paid`, 'POST', { monthKey })
@@ -323,6 +356,8 @@ const MoPlaScWorkspace: React.FC = () => {
           currentUid={user.uid}
           initialStatusFilter={txStatusFilter}
           onOpenAdd={() => openNewTxModal('expense')}
+          onOpenBatchAdd={() => openBatchModal()}
+          onOpenWeeklyReview={() => setSection('reconciliation')}
           onEdit={(tx) => openEditTxModal(tx)}
           onClearTransaction={async (txId) => {
             await runAction(
@@ -339,12 +374,39 @@ const MoPlaScWorkspace: React.FC = () => {
         />
       )}
 
+      {section === 'reconciliation' && (
+        <ReconciliationView
+          data={data}
+          canCreateTx={can('transactions:create')}
+          onOpenQuickAdd={(accountId, date) =>
+            openNewTxModal('expense', { accountId, date })
+          }
+          onOpenBatchAdd={(date) => openBatchModal(date)}
+          onEditTransaction={(tx) => openEditTxModal(tx)}
+          onVerifyAccount={async (payload) => {
+            await runAction(
+              () => mutate('/api/reconciliation/verify-account', 'POST', payload),
+              dict.toast.accountSaved
+            );
+          }}
+          onCompleteReview={async (payload) => {
+            await runAction(
+              () => mutate('/api/reconciliation/complete', 'POST', payload),
+              payload.status === 'completed'
+                ? dict.smartManual.weeklyCompletedToast
+                : dict.smartManual.weeklySkippedToast
+            );
+          }}
+        />
+      )}
+
       {section === 'accounts' && (
         <AccountsView
           data={data}
           canCreate={can('accounts:create')}
           canManageShared={can('accounts:manage_shared')}
           openAddSignal={addAccountSignal}
+          onOpenReconciliation={() => setSection('reconciliation')}
           onCreateAccount={async (payload) => {
             await runAction(
               () => mutate('/api/accounts', 'POST', payload),
@@ -733,10 +795,15 @@ const MoPlaScWorkspace: React.FC = () => {
         onClose={() => {
           setTxModalOpen(false);
           setEditingTx(null);
+          setTxModalInitialDate(undefined);
+          setTxModalInitialAccountId(undefined);
         }}
         accounts={data.accounts}
         categories={data.categories}
+        templates={data.transactionTemplates}
         initialType={txModalInitialType}
+        initialDate={txModalInitialDate}
+        initialAccountId={txModalInitialAccountId}
         initialTransaction={editingTx}
         allTransactions={data.transactions}
         onSubmit={async (payload, editingId) => {
@@ -751,6 +818,39 @@ const MoPlaScWorkspace: React.FC = () => {
               dict.toast.txSaved
             );
           }
+        }}
+        onSaveTemplate={async (payload) => {
+          await runAction(
+            () => mutate('/api/templates', 'POST', payload),
+            dict.smartManual.templateSavedBadge
+          );
+        }}
+        onUseTemplate={async (templateId) => {
+          await mutate(`/api/templates/${templateId}/use`, 'POST');
+        }}
+        onDeleteTemplate={async (templateId) => {
+          await runAction(() => mutate(`/api/templates/${templateId}`, 'DELETE'));
+        }}
+      />
+
+      <BatchTransactionModal
+        open={batchModalOpen}
+        onClose={() => {
+          setBatchModalOpen(false);
+          setBatchInitialDate(undefined);
+        }}
+        accounts={data.accounts}
+        categories={data.categories}
+        templates={data.transactionTemplates}
+        allTransactions={data.transactions}
+        displayCurrency={data.profile.currency || data.household.baseCurrency || 'RWF'}
+        initialDate={batchInitialDate}
+        markDailyCheckinDate={batchInitialDate}
+        onSubmitBatch={async (payload) => {
+          await runAction(
+            () => mutate('/api/transactions/batch', 'POST', payload),
+            dict.smartManual.batchSavedToast
+          );
         }}
       />
 

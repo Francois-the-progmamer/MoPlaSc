@@ -22,6 +22,11 @@ export const users = pgTable('users', {
   vaultEncryptionEnabled: boolean('vault_encryption_enabled').notNull().default(true),
   budgetAlertThreshold: integer('budget_alert_threshold').notNull().default(85),
   weeklyDigestEnabled: boolean('weekly_digest_enabled').notNull().default(true),
+  dailyCheckinEnabled: boolean('daily_checkin_enabled').notNull().default(true),
+  dailyReminderTime: text('daily_reminder_time').notNull().default('20:00'),
+  weeklyReviewFrequency: text('weekly_review_frequency').notNull().default('weekly'),
+  weeklyReviewDay: integer('weekly_review_day').notNull().default(0),
+  smartRemindersEnabled: boolean('smart_reminders_enabled').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -68,6 +73,8 @@ export const accounts = pgTable('accounts', {
   isShared: boolean('is_shared').notNull().default(false), // Private by default
   connectionSource: text('connection_source').notNull().default('manual'), // 'manual' | 'open_banking_api' | 'mobile_money_api' | 'digital_wallet_api'
   encryptedNotes: text('encrypted_notes'),
+  lastVerifiedAt: timestamp('last_verified_at'),
+  lastVerifiedBalance: numeric('last_verified_balance', { precision: 14, scale: 2 }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -115,7 +122,74 @@ export const transactions = pgTable('transactions', {
   isRecurring: boolean('is_recurring').notNull().default(false),
   recurrenceInterval: text('recurrence_interval'),
   notes: text('notes'),
+  isSummarized: boolean('is_summarized').notNull().default(false),
+  summaryStartDate: text('summary_start_date'),
+  summaryEndDate: text('summary_end_date'),
+  summaryOriginalAmount: numeric('summary_original_amount', { precision: 14, scale: 2 }),
+  deductedFromSummaryId: integer('deducted_from_summary_id'),
+  absorbedSummaryAmount: numeric('absorbed_summary_amount', { precision: 14, scale: 2 }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const transactionTemplates = pgTable('transaction_templates', {
+  id: serial('id').primaryKey(),
+  householdId: integer('household_id')
+    .references(() => households.id, { onDelete: 'cascade' })
+    .notNull(),
+  ownerUid: text('owner_uid').notNull(),
+  scope: text('scope').notNull().default('personal'),
+  name: text('name').notNull(),
+  type: text('type').notNull().default('expense'),
+  accountId: integer('account_id').references(() => accounts.id, {
+    onDelete: 'set null',
+  }),
+  toAccountId: integer('to_account_id').references(() => accounts.id, {
+    onDelete: 'set null',
+  }),
+  categoryId: integer('category_id').references(() => categories.id, {
+    onDelete: 'set null',
+  }),
+  amount: numeric('amount', { precision: 14, scale: 2 }),
+  merchant: text('merchant').notNull(),
+  notes: text('notes'),
+  usageCount: integer('usage_count').notNull().default(1),
+  lastUsedAt: timestamp('last_used_at').defaultNow().notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const dailyCheckins = pgTable('daily_checkins', {
+  id: serial('id').primaryKey(),
+  householdId: integer('household_id')
+    .references(() => households.id, { onDelete: 'cascade' })
+    .notNull(),
+  userUid: text('user_uid').notNull(),
+  checkinDate: text('checkin_date').notNull(),
+  status: text('status').notNull().default('recorded'), // 'recorded' | 'no_activity' | 'snoozed' | 'skipped'
+  activityCount: integer('activity_count').notNull().default(0),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const weeklyReconciliations = pgTable('weekly_reconciliations', {
+  id: serial('id').primaryKey(),
+  householdId: integer('household_id')
+    .references(() => households.id, { onDelete: 'cascade' })
+    .notNull(),
+  userUid: text('user_uid').notNull(),
+  weekStart: text('week_start').notNull(),
+  weekEnd: text('week_end').notNull(),
+  status: text('status').notNull().default('completed'), // 'completed' | 'skipped'
+  recordedIncomeTotal: numeric('recorded_income_total', { precision: 14, scale: 2 })
+    .notNull()
+    .default('0'),
+  recordedExpenseTotal: numeric('recorded_expense_total', { precision: 14, scale: 2 })
+    .notNull()
+    .default('0'),
+  actualBalancesJson: text('actual_balances_json').notNull().default('[]'),
+  differenceTotal: numeric('difference_total', { precision: 14, scale: 2 })
+    .notNull()
+    .default('0'),
+  notes: text('notes'),
+  completedAt: timestamp('completed_at').defaultNow().notNull(),
 });
 
 export const savingsGoals = pgTable('savings_goals', {

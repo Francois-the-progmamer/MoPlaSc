@@ -44,6 +44,11 @@ export interface UserProfile {
   vaultEncryptionEnabled: boolean;
   budgetAlertThreshold: number;
   weeklyDigestEnabled: boolean;
+  dailyCheckinEnabled: boolean;
+  dailyReminderTime: string;
+  weeklyReviewFrequency: 'weekly' | 'biweekly' | 'off';
+  weeklyReviewDay: number;
+  smartRemindersEnabled: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -107,6 +112,8 @@ export interface Account {
   isShared: boolean;
   connectionSource?: string;
   encryptedNotes: string | null;
+  lastVerifiedAt: string | null;
+  lastVerifiedBalance: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -144,7 +151,66 @@ export interface Transaction {
   isRecurring: boolean;
   recurrenceInterval: string | null;
   notes: string | null;
+  isSummarized?: boolean;
+  summaryStartDate?: string | null;
+  summaryEndDate?: string | null;
+  summaryOriginalAmount?: string | null;
+  deductedFromSummaryId?: number | null;
+  absorbedSummaryAmount?: string | null;
   createdAt: string;
+}
+
+export interface TransactionTemplate {
+  id: number;
+  householdId: number;
+  ownerUid: string;
+  scope: RecordScope;
+  name: string;
+  type: 'expense' | 'income' | 'transfer';
+  accountId: number | null;
+  toAccountId: number | null;
+  categoryId: number | null;
+  amount: string | null;
+  merchant: string;
+  notes: string | null;
+  usageCount: number;
+  lastUsedAt: string;
+  createdAt: string;
+}
+
+export interface DailyCheckin {
+  id: number;
+  householdId: number;
+  userUid: string;
+  checkinDate: string;
+  status: 'recorded' | 'no_activity' | 'snoozed' | 'skipped';
+  activityCount: number;
+  updatedAt: string;
+}
+
+export interface WeeklyAccountCheck {
+  accountId: number;
+  accountName: string;
+  currency: string;
+  recordedBalance: number;
+  actualBalance: number;
+  difference: number;
+  resolution?: 'matched' | 'detailed' | 'summarized' | 'adjusted' | 'pending';
+}
+
+export interface WeeklyReconciliation {
+  id: number;
+  householdId: number;
+  userUid: string;
+  weekStart: string;
+  weekEnd: string;
+  status: 'completed' | 'skipped';
+  recordedIncomeTotal: string;
+  recordedExpenseTotal: string;
+  actualBalancesJson: string;
+  differenceTotal: string;
+  notes: string | null;
+  completedAt: string;
 }
 
 export interface SavingsGoal {
@@ -429,12 +495,16 @@ export interface WorkspaceData {
   importBatches: ImportBatch[];
   aiDrafts: AiActionDraft[];
   aiMessages: AiMessage[];
+  transactionTemplates: TransactionTemplate[];
+  dailyCheckins: DailyCheckin[];
+  weeklyReconciliations: WeeklyReconciliation[];
 }
 
 export type NavSection =
   | 'dashboard'
   | 'forecasting'
   | 'transactions'
+  | 'reconciliation'
   | 'accounts'
   | 'reservations'
   | 'debts'

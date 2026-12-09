@@ -10,6 +10,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ClipboardCheck,
   FileUp,
   Landmark,
   LayoutDashboard,
@@ -71,6 +72,7 @@ interface NavItemConfig {
 const PRIMARY_NAV_ITEMS: NavItemConfig[] = [
   { id: 'dashboard', icon: LayoutDashboard },
   { id: 'transactions', icon: ArrowLeftRight },
+  { id: 'reconciliation', icon: ClipboardCheck },
   { id: 'accounts', icon: Landmark },
   { id: 'reservations', icon: Shield },
   { id: 'debts', icon: BookUser },
