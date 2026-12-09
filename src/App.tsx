@@ -76,6 +76,8 @@ const MoPlaScWorkspace: React.FC = () => {
   const [newWsError, setNewWsError] = useState<string | null>(null);
 
   const [addAccountSignal, setAddAccountSignal] = useState(0);
+  const [addDebtSignal, setAddDebtSignal] = useState(0);
+  const [recordRepaymentSignal, setRecordRepaymentSignal] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
@@ -279,7 +281,17 @@ const MoPlaScWorkspace: React.FC = () => {
       }}
       roleLabel={roleLabel}
       canCreateTx={can('transactions:create')}
-      onQuickAddTransaction={() => openNewTxModal('expense')}
+      canManageDebts={can('debts:manage')}
+      onQuickAddTransaction={(type = 'expense') => openNewTxModal(type)}
+      onQuickBatchEntry={() => openBatchModal(new Date().toISOString().slice(0, 10))}
+      onQuickAddDebt={() => {
+        setSection('debts');
+        setAddDebtSignal((s) => s + 1);
+      }}
+      onQuickRecordRepayment={() => {
+        setSection('debts');
+        setRecordRepaymentSignal((s) => s + 1);
+      }}
       isPassphraseProtected={isPassphraseConfigured(user.uid)}
       onLockVault={() => {
         lockVaultSession(user.uid);
@@ -310,6 +322,7 @@ const MoPlaScWorkspace: React.FC = () => {
           data={data}
           canCreateAccount={can('accounts:create')}
           canCreateTx={can('transactions:create')}
+          canManageDebts={can('debts:manage')}
           onNavigate={(next) => {
             if (next === 'transactions') setTxStatusFilter('all');
             setSection(next);
@@ -323,7 +336,16 @@ const MoPlaScWorkspace: React.FC = () => {
             setAddAccountSignal((s) => s + 1);
           }}
           onOpenAddTransaction={(type = 'expense') => openNewTxModal(type)}
+          onEditTransaction={(tx) => openEditTxModal(tx)}
           onOpenBatchAdd={(date) => openBatchModal(date)}
+          onQuickAddDebt={() => {
+            setSection('debts');
+            setAddDebtSignal((s) => s + 1);
+          }}
+          onQuickRecordRepayment={() => {
+            setSection('debts');
+            setRecordRepaymentSignal((s) => s + 1);
+          }}
           onDailyCheckin={async (status) => {
             const todayIso = new Date().toISOString().slice(0, 10);
             await runAction(
@@ -543,6 +565,12 @@ const MoPlaScWorkspace: React.FC = () => {
               () => mutate(`/api/documents/${docId}`, 'DELETE'),
               dict.toast.documentDeleted
             );
+          }}
+          openAddDebtSignal={addDebtSignal}
+          openRecordRepaymentSignal={recordRepaymentSignal}
+          onConsumeQuickSignals={() => {
+            setAddDebtSignal(0);
+            setRecordRepaymentSignal(0);
           }}
         />
       )}
@@ -934,7 +962,7 @@ const MoPlaScWorkspace: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 right-4 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-xs font-medium text-emerald-800 dark:text-emerald-300 shadow-lg print:hidden"
+          className="fixed bottom-20 lg:bottom-4 right-4 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-xs font-medium text-emerald-800 dark:text-emerald-300 shadow-lg print:hidden"
         >
           <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           <span>{actionSuccess}</span>

@@ -1,3 +1,10 @@
+import type {
+  AccountConnectionSource,
+  RecordSource,
+  SyncMetadata,
+  VerificationStatus,
+} from '../lib/architecture/evolution';
+
 export type HouseholdRole = 'owner' | 'partner' | 'member' | 'viewer';
 
 export type AppLanguage = 'en' | 'rw' | 'fr';
@@ -110,7 +117,9 @@ export interface Account {
   balance: string;
   currency: string;
   isShared: boolean;
-  connectionSource?: string;
+  connectionSource?: AccountConnectionSource | string;
+  externalProviderId?: string | null;
+  syncMetadata?: SyncMetadata | null;
   encryptedNotes: string | null;
   lastVerifiedAt: string | null;
   lastVerifiedBalance: string | null;
@@ -139,7 +148,10 @@ export interface Transaction {
   memberName: string;
   scope: RecordScope;
   importBatchId: number | null;
-  source?: string;
+  source?: RecordSource | string;
+  externalId?: string | null;
+  verificationStatus?: VerificationStatus;
+  syncMetadata?: SyncMetadata | null;
   transferGroupId?: string | null;
   transferDirection?: 'out' | 'in' | null;
   relatedAccountId?: number | null;

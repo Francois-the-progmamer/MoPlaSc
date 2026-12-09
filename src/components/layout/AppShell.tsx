@@ -1,31 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDownLeft,
   ArrowLeft,
   ArrowLeftRight,
-  BarChart3,
+  ArrowUpRight,
   Bell,
   BookUser,
-  Bot,
-  CalendarDays,
   Check,
   ChevronDown,
-  ChevronRight,
-  ClipboardCheck,
-  FileUp,
-  Landmark,
-  LayoutDashboard,
+  Home,
+  Layers,
+  LayoutGrid,
   Lock,
   LogOut,
   Menu,
   Moon,
-  PieChart,
   Plus,
-  Settings,
-  Shield,
   Sun,
   Target,
-  TrendingUp,
-  Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
@@ -39,6 +32,52 @@ import {
   WorkspaceSummary,
 } from '../../types/finance';
 import { LanguageSwitcher } from '../ui/LanguageSwitcher';
+
+type MainGroupId = 'home' | 'money' | 'plan' | 'debts' | 'more';
+
+interface MainGroupConfig {
+  id: MainGroupId;
+  defaultSection: NavSection;
+  sections: NavSection[];
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+const MAIN_GROUPS: MainGroupConfig[] = [
+  {
+    id: 'home',
+    defaultSection: 'dashboard',
+    sections: ['dashboard'],
+    icon: Home,
+  },
+  {
+    id: 'money',
+    defaultSection: 'transactions',
+    sections: ['transactions', 'accounts', 'reconciliation'],
+    icon: Wallet,
+  },
+  {
+    id: 'plan',
+    defaultSection: 'budgets',
+    sections: ['budgets', 'goals', 'reservations', 'calendar', 'forecasting'],
+    icon: Target,
+  },
+  {
+    id: 'debts',
+    defaultSection: 'debts',
+    sections: ['debts'],
+    icon: BookUser,
+  },
+  {
+    id: 'more',
+    defaultSection: 'analytics',
+    sections: ['analytics', 'imports', 'assistant', 'household', 'settings'],
+    icon: LayoutGrid,
+  },
+];
+
+function getGroupForSection(section: NavSection): MainGroupConfig {
+  return MAIN_GROUPS.find((g) => g.sections.includes(section)) ?? MAIN_GROUPS[0];
+}
 
 interface AppShellProps {
   activeSection: NavSection;
@@ -56,41 +95,17 @@ interface AppShellProps {
   onOpenNewWorkspace: () => void;
   roleLabel: string;
   canCreateTx: boolean;
-  onQuickAddTransaction: () => void;
+  canManageDebts?: boolean;
+  onQuickAddTransaction: (type?: 'expense' | 'income' | 'transfer') => void;
+  onQuickBatchEntry?: () => void;
+  onQuickAddDebt?: () => void;
+  onQuickRecordRepayment?: () => void;
   isPassphraseProtected: boolean;
   onLockVault: () => void;
   onSignOut: () => void;
   onChangeLanguage?: (lang: AppLanguage) => Promise<void> | void;
   children: React.ReactNode;
 }
-
-interface NavItemConfig {
-  id: NavSection;
-  icon: React.ComponentType<{ className?: string }>;
-}
-
-const PRIMARY_NAV_ITEMS: NavItemConfig[] = [
-  { id: 'dashboard', icon: LayoutDashboard },
-  { id: 'transactions', icon: ArrowLeftRight },
-  { id: 'reconciliation', icon: ClipboardCheck },
-  { id: 'accounts', icon: Landmark },
-  { id: 'reservations', icon: Shield },
-  { id: 'debts', icon: BookUser },
-  { id: 'budgets', icon: PieChart },
-];
-
-const MORE_NAV_ITEMS: NavItemConfig[] = [
-  { id: 'calendar', icon: CalendarDays },
-  { id: 'goals', icon: Target },
-  { id: 'forecasting', icon: TrendingUp },
-  { id: 'analytics', icon: BarChart3 },
-  { id: 'imports', icon: FileUp },
-  { id: 'assistant', icon: Bot },
-  { id: 'household', icon: Users },
-  { id: 'settings', icon: Settings },
-];
-
-const MORE_NAV_IDS = new Set<NavSection>(MORE_NAV_ITEMS.map((i) => i.id));
 
 export const AppShell: React.FC<AppShellProps> = ({
   activeSection,
@@ -108,7 +123,11 @@ export const AppShell: React.FC<AppShellProps> = ({
   onOpenNewWorkspace,
   roleLabel,
   canCreateTx,
+  canManageDebts = true,
   onQuickAddTransaction,
+  onQuickBatchEntry,
+  onQuickAddDebt,
+  onQuickRecordRepayment,
   isPassphraseProtected,
   onLockVault,
   onSignOut,
@@ -119,31 +138,37 @@ export const AppShell: React.FC<AppShellProps> = ({
   const { dict, tr, formatLocale } = useLanguage();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(() => MORE_NAV_IDS.has(activeSection));
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [logoError, setLogoError] = useState(false);
   const bellRef = useRef<HTMLDivElement>(null);
+  const quickAddRef = useRef<HTMLDivElement>(null);
 
   const locale = formatLocale(profile.locale);
   const currency = profile.currency || 'RWF';
+  const activeGroup = getGroupForSection(activeSection);
 
   const visibleNotifications = notifications.filter((n) => !n.dismissed);
   const unreadCount = visibleNotifications.filter((n) => !n.isRead).length;
 
   useEffect(() => {
-    if (MORE_NAV_IDS.has(activeSection)) {
-      setMoreOpen(true);
-    }
-  }, [activeSection]);
-
-  useEffect(() => {
-    if (!bellOpen) return;
+    if (!bellOpen && !quickAddOpen) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (bellRef.current && !bellRef.current.contains(e.target as Node)) {
+      if (bellOpen && bellRef.current && !bellRef.current.contains(e.target as Node)) {
         setBellOpen(false);
+      }
+      if (
+        quickAddOpen &&
+        quickAddRef.current &&
+        !quickAddRef.current.contains(e.target as Node)
+      ) {
+        setQuickAddOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setBellOpen(false);
+      if (e.key === 'Escape') {
+        setBellOpen(false);
+        setQuickAddOpen(false);
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
@@ -151,10 +176,11 @@ export const AppShell: React.FC<AppShellProps> = ({
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [bellOpen]);
+  }, [bellOpen, quickAddOpen]);
 
   const currentTitle = dict.nav[activeSection] ?? dict.nav.dashboard;
-  const currentSubtitle = dict.nav.subtitle[activeSection] ?? dict.nav.subtitle.dashboard;
+  const currentSubtitle =
+    dict.nav.subtitle[activeSection] ?? dict.nav.subtitle.dashboard;
 
   const initials = profile.displayName
     .split(' ')
@@ -168,39 +194,11 @@ export const AppShell: React.FC<AppShellProps> = ({
     setMobileOpen(false);
   };
 
-  const renderNavItem = (item: NavItemConfig) => {
-    const Icon = item.icon;
-    const active = activeSection === item.id;
-    return (
-      <button
-        key={item.id}
-        type="button"
-        onClick={() => handleNavClick(item.id)}
-        aria-current={active ? 'page' : undefined}
-        className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-          active
-            ? 'bg-[#0F2942] text-white dark:bg-emerald-600/20 dark:text-emerald-300'
-            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/70'
-        }`}
-      >
-        <span className="flex items-center gap-3">
-          <Icon className="w-4 h-4 shrink-0" />
-          <span>{dict.nav[item.id]}</span>
-        </span>
-        {item.id === 'household' && pendingInviteCount > 0 && (
-          <span className="text-[11px] font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
-            {pendingInviteCount === 1
-              ? tr(dict.shell.inviteBadgeSingular, { count: pendingInviteCount })
-              : tr(dict.shell.inviteBadgePlural, { count: pendingInviteCount })}
-          </span>
-        )}
-        {item.id === 'calendar' && unreadCount > 0 && (
-          <span className="text-[11px] font-semibold tabular-nums text-amber-600 dark:text-amber-400">
-            {unreadCount}
-          </span>
-        )}
-      </button>
-    );
+  const getSubTabLabel = (section: NavSection): string => {
+    if (section in dict.simplicity.subNav) {
+      return dict.simplicity.subNav[section as keyof typeof dict.simplicity.subNav];
+    }
+    return dict.nav[section] ?? section;
   };
 
   const sidebarContent = (
@@ -233,7 +231,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             type="button"
             onClick={() => setMobileOpen(false)}
             aria-label={dict.shell.closeNavAria}
-            className="lg:hidden p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -257,7 +255,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             onClick={onOpenNewWorkspace}
             title={dict.shell.createWorkspaceAria}
             aria-label={dict.shell.createWorkspaceAria}
-            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            className="p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
@@ -268,43 +266,51 @@ export const AppShell: React.FC<AppShellProps> = ({
         </div>
       </div>
 
+      {/* 5 Clean Main Sections */}
       <nav
-        className="flex-1 px-3 py-3 space-y-4 overflow-y-auto"
+        className="flex-1 px-3 py-4 space-y-1.5 overflow-y-auto"
         aria-label={dict.shell.primaryNavAria}
       >
-        <div className="space-y-0.5">
-          <div className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-            {dict.nav.groupDaily}
-          </div>
-          {PRIMARY_NAV_ITEMS.map(renderNavItem)}
-        </div>
+        {MAIN_GROUPS.map((group) => {
+          const Icon = group.icon;
+          const isActive = activeGroup.id === group.id;
+          const groupBadge =
+            group.id === 'more' && pendingInviteCount > 0
+              ? pendingInviteCount
+              : group.id === 'plan' && unreadCount > 0
+                ? unreadCount
+                : 0;
 
-        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
-          <button
-            type="button"
-            onClick={() => setMoreOpen((open) => !open)}
-            aria-expanded={moreOpen}
-            className="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
-          >
-            <span>{dict.nav.moreTools}</span>
-            <span className="flex items-center gap-1.5">
-              {(unreadCount > 0 || pendingInviteCount > 0) && !moreOpen && (
-                <span className="w-2 h-2 rounded-full bg-amber-500" />
+          return (
+            <button
+              key={group.id}
+              type="button"
+              onClick={() => handleNavClick(group.defaultSection)}
+              aria-current={isActive ? 'page' : undefined}
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 min-h-[44px] text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                isActive
+                  ? 'bg-[#0F2942] text-white dark:bg-emerald-600/20 dark:text-emerald-300'
+                  : 'text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/70'
+              }`}
+            >
+              <span className="flex items-center gap-3">
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{dict.simplicity.mainNav[group.id]}</span>
+              </span>
+              {groupBadge > 0 && (
+                <span
+                  className={`text-xs font-semibold tabular-nums ${
+                    isActive
+                      ? 'text-white/90 dark:text-emerald-300'
+                      : 'text-amber-700 dark:text-amber-400'
+                  }`}
+                >
+                  {groupBadge}
+                </span>
               )}
-              {moreOpen ? (
-                <ChevronDown className="w-4 h-4" />
-              ) : (
-                <ChevronRight className="w-4 h-4" />
-              )}
-            </span>
-          </button>
-
-          {moreOpen && (
-            <div className="space-y-0.5 pt-0.5">
-              {MORE_NAV_ITEMS.map(renderNavItem)}
-            </div>
-          )}
-        </div>
+            </button>
+          );
+        })}
       </nav>
 
       <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
@@ -334,7 +340,7 @@ export const AppShell: React.FC<AppShellProps> = ({
         <button
           type="button"
           onClick={onSignOut}
-          className="w-full flex items-center gap-2.5 px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-rose-700 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 rounded-lg transition-colors cursor-pointer"
+          className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-rose-700 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 rounded-lg transition-colors cursor-pointer"
         >
           <LogOut className="w-3.5 h-3.5 shrink-0" />
           <span>{dict.shell.signOut}</span>
@@ -368,7 +374,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               type="button"
               onClick={() => setMobileOpen(true)}
               aria-label={dict.shell.openNavAria}
-              className="lg:hidden p-2 -ml-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="lg:hidden min-h-[40px] min-w-[40px] -ml-2 flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
             >
               <Menu className="w-5 h-5" />
             </button>
@@ -378,10 +384,10 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <button
                     type="button"
                     onClick={() => onSelectSection('dashboard')}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#0F2942] dark:hover:text-emerald-400 px-2 py-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#0F2942] dark:hover:text-emerald-400 px-2 py-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>{dict.nav.dashboard}</span>
+                    <span>{dict.simplicity.mainNav.home}</span>
                   </button>
                   <span className="text-slate-300 dark:text-slate-700">/</span>
                 </>
@@ -393,7 +399,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                 /
               </span>
               <h1 className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                {currentTitle}
+                {activeGroup.id === 'home'
+                  ? dict.simplicity.mainNav.home
+                  : currentTitle}
               </h1>
             </div>
           </div>
@@ -406,10 +414,13 @@ export const AppShell: React.FC<AppShellProps> = ({
             <div className="relative" ref={bellRef}>
               <button
                 type="button"
-                onClick={() => setBellOpen((o) => !o)}
+                onClick={() => {
+                  setQuickAddOpen(false);
+                  setBellOpen((o) => !o);
+                }}
                 aria-label={dict.shell.notificationsAria}
                 aria-expanded={bellOpen}
-                className="relative p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="relative min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 <Bell className="w-4 h-4" />
                 {unreadCount > 0 && (
@@ -525,7 +536,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 onClick={onLockVault}
                 title={dict.shell.lockVaultAria}
                 aria-label={dict.shell.lockVaultAria}
-                className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 <Lock className="w-4 h-4" />
               </button>
@@ -535,7 +546,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               type="button"
               onClick={toggleTheme}
               aria-label={dict.shell.toggleThemeAria}
-              className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             >
               {resolvedTheme === 'dark' ? (
                 <Sun className="w-4 h-4" />
@@ -544,31 +555,180 @@ export const AppShell: React.FC<AppShellProps> = ({
               )}
             </button>
 
-            {canCreateTx && (
-              <button
-                type="button"
-                onClick={onQuickAddTransaction}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium text-white bg-[#0F2942] hover:bg-[#163A5C] dark:bg-emerald-600 dark:hover:bg-emerald-500 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-4 h-4" />
-                <span>{dict.shell.logTransactionBtn}</span>
-              </button>
+            {(canCreateTx || canManageDebts) && (
+              <div className="relative" ref={quickAddRef}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBellOpen(false);
+                    setQuickAddOpen((o) => !o);
+                  }}
+                  aria-expanded={quickAddOpen}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs sm:text-sm font-medium text-white bg-[#0F2942] hover:bg-[#163A5C] dark:bg-emerald-600 dark:hover:bg-emerald-500 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{dict.simplicity.quickAddBtn}</span>
+                  <ChevronDown className="w-3.5 h-3.5 opacity-80" />
+                </button>
+
+                {quickAddOpen && (
+                  <div className="absolute right-0 mt-2 w-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg z-50 overflow-hidden py-1.5">
+                    <div className="px-3.5 py-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800">
+                      {dict.simplicity.quickMenuTitle}
+                    </div>
+                    {canCreateTx && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuickAddOpen(false);
+                            onQuickAddTransaction('expense');
+                          }}
+                          className="w-full px-3.5 py-2.5 min-h-[42px] flex items-center gap-2.5 text-left text-sm text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                        >
+                          <ArrowUpRight className="w-4 h-4 text-slate-500 shrink-0" />
+                          <span>{dict.simplicity.quickAddExpense}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuickAddOpen(false);
+                            onQuickAddTransaction('income');
+                          }}
+                          className="w-full px-3.5 py-2.5 min-h-[42px] flex items-center gap-2.5 text-left text-sm text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                        >
+                          <ArrowDownLeft className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span>{dict.simplicity.quickAddIncome}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuickAddOpen(false);
+                            onQuickAddTransaction();
+                          }}
+                          className="w-full px-3.5 py-2.5 min-h-[42px] flex items-center gap-2.5 text-left text-sm text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                        >
+                          <ArrowLeftRight className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                          <span>{dict.simplicity.quickRecordTx}</span>
+                        </button>
+                        {onQuickBatchEntry && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQuickAddOpen(false);
+                              onQuickBatchEntry();
+                            }}
+                            className="w-full px-3.5 py-2.5 min-h-[42px] flex items-center gap-2.5 text-left text-sm text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                          >
+                            <Layers className="w-4 h-4 text-slate-500 shrink-0" />
+                            <span>{dict.simplicity.quickBatchEntry}</span>
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {canManageDebts && (onQuickAddDebt || onQuickRecordRepayment) && (
+                      <div className="my-1 border-t border-slate-100 dark:border-slate-800">
+                        {onQuickAddDebt && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQuickAddOpen(false);
+                              onQuickAddDebt();
+                            }}
+                            className="w-full px-3.5 py-2.5 min-h-[42px] flex items-center gap-2.5 text-left text-sm text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                          >
+                            <BookUser className="w-4 h-4 text-slate-500 shrink-0" />
+                            <span>{dict.simplicity.quickAddDebt}</span>
+                          </button>
+                        )}
+                        {onQuickRecordRepayment && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQuickAddOpen(false);
+                              onQuickRecordRepayment();
+                            }}
+                            className="w-full px-3.5 py-2.5 min-h-[42px] flex items-center gap-2.5 text-left text-sm text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                          >
+                            <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            <span>{dict.simplicity.quickRecordRepayment}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
           </div>
         </header>
 
-        <main className="flex-1 px-4 sm:px-8 py-6 max-w-7xl w-full mx-auto">
-          <div className="mb-5 print:hidden">
-            <h2 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-              {currentTitle}
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-              {currentSubtitle}
-            </p>
+        <main className="flex-1 px-4 sm:px-8 pt-6 pb-24 lg:pb-8 max-w-7xl w-full mx-auto">
+          <div className="mb-5 print:hidden space-y-3">
+            <div>
+              <h2 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+                {currentTitle}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+                {currentSubtitle}
+              </p>
+            </div>
+
+            {activeGroup.sections.length > 1 && (
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto">
+                {activeGroup.sections.map((subId) => {
+                  const active = activeSection === subId;
+                  return (
+                    <button
+                      key={subId}
+                      type="button"
+                      onClick={() => onSelectSection(subId)}
+                      aria-current={active ? 'page' : undefined}
+                      className={`px-3.5 py-2 min-h-[40px] text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      {getSubTabLabel(subId)}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
           {children}
         </main>
       </div>
+
+      {/* Compact 5-Tab Mobile Bottom Navigation */}
+      <nav
+        aria-label={dict.shell.primaryNavAria}
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center print:hidden"
+      >
+        {MAIN_GROUPS.map((group) => {
+          const Icon = group.icon;
+          const active = activeGroup.id === group.id;
+          return (
+            <button
+              key={group.id}
+              type="button"
+              onClick={() => handleNavClick(group.defaultSection)}
+              aria-current={active ? 'page' : undefined}
+              className={`h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 px-1 transition-colors cursor-pointer ${
+                active
+                  ? 'text-[#0F2942] dark:text-emerald-400 font-semibold'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <Icon className="w-5 h-5 shrink-0" />
+              <span className="text-[11px] leading-tight truncate max-w-full">
+                {dict.simplicity.mainNav[group.id]}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
     </div>
   );
 };

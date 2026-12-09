@@ -163,6 +163,9 @@ interface DebtsContactsViewProps {
     linkedDebtId: number;
   }) => Promise<void>;
   onDeleteAttachment: (docId: number) => Promise<void>;
+  openAddDebtSignal?: number;
+  openRecordRepaymentSignal?: number;
+  onConsumeQuickSignals?: () => void;
 }
 
 function sanitizePhoneDigits(raw: string | null | undefined): string {
@@ -218,6 +221,9 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
   onCreateReservation,
   onUploadAttachment,
   onDeleteAttachment,
+  openAddDebtSignal = 0,
+  openRecordRepaymentSignal = 0,
+  onConsumeQuickSignals,
 }) => {
   const { getIdToken } = useAuth();
   const { dict, formatLocale, tr } = useLanguage();
@@ -314,6 +320,42 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
     debtCurrency: string;
   } | null>(null);
   const [deletingTarget, setDeletingTarget] = useState(false);
+  const [openDebtAfterContact, setOpenDebtAfterContact] = useState(false);
+
+  useEffect(() => {
+    if (openAddDebtSignal <= 0) return;
+    if (canManageDebts) {
+      if (data.contacts.length > 0) {
+        openNewDebtModal();
+      } else if (canManageContacts) {
+        setOpenDebtAfterContact(true);
+        openNewContactModal();
+      }
+    }
+    onConsumeQuickSignals?.();
+  }, [openAddDebtSignal]);
+
+  useEffect(() => {
+    if (openRecordRepaymentSignal <= 0) return;
+    if (canManageDebts) {
+      const openDebts = data.debts.filter(
+        (debt) => debt.status !== 'settled' && toNumber(debt.remainingAmount) > 0.01
+      );
+      const preferredDebt =
+        (activeDebt && activeDebt.status !== 'settled' && toNumber(activeDebt.remainingAmount) > 0.01
+          ? activeDebt
+          : openDebts[0]) ?? null;
+      if (preferredDebt) {
+        openPayModal(preferredDebt, null, toNumber(preferredDebt.remainingAmount));
+      } else if (data.contacts.length > 0) {
+        openNewDebtModal();
+      } else if (canManageContacts) {
+        setOpenDebtAfterContact(true);
+        openNewContactModal();
+      }
+    }
+    onConsumeQuickSignals?.();
+  }, [openRecordRepaymentSignal]);
 
   useEffect(() => {
     if (!data.debts.length) {
@@ -567,6 +609,10 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
         await onCreateContact(payload);
       }
       setContactModalOpen(false);
+      if (!editingContact && openDebtAfterContact) {
+        setOpenDebtAfterContact(false);
+        openNewDebtModal();
+      }
     } catch (err: unknown) {
       setModalError(err instanceof Error ? err.message : d.errorSaveContact);
     } finally {
