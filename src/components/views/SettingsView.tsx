@@ -1,11 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  BellRing,
   CheckCircle2,
   Download,
+  Fingerprint,
+  History,
   KeyRound,
   Lock,
+  Monitor,
   ShieldCheck,
+  Smartphone,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -22,6 +27,15 @@ import {
   inspectVaultStorage,
   lockVaultSession,
 } from '../../lib/encryption';
+import {
+  checkBiometricSupport,
+  disableBiometricAppLock,
+  enableBiometricAppLock,
+  getNotificationPermissionStatus,
+  isBiometricLockOptedIn,
+  isNativeApp,
+  requestAndRegisterNotifications,
+} from '../../lib/mobile';
 import { AppLanguage, WorkspaceData } from '../../types/finance';
 import { LanguageSwitcher } from '../ui/LanguageSwitcher';
 import {
@@ -51,7 +65,11 @@ interface SettingsViewProps {
   }) => Promise<void>;
   onRestoreBackup?: (backupData: unknown) => Promise<void>;
   onLockVault: () => void;
+  onClearOfflineQueue?: () => Promise<void>;
+  onBiometricPreferenceChanged?: (enabled: boolean) => void;
   onChangeLanguage?: (lang: AppLanguage) => Promise<void> | void;
+  currentDeviceId?: string | null;
+  onRevokeDevice?: (deviceId: string) => Promise<void>;
 }
 
 const AVATAR_COLORS = [
@@ -77,11 +95,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onUpdateProfile,
   onRestoreBackup,
   onLockVault,
+  onClearOfflineQueue,
+  onBiometricPreferenceChanged,
   onChangeLanguage,
+  currentDeviceId,
+  onRevokeDevice,
 }) => {
   const { user } = useAuth();
   const { preference, setPreference } = useTheme();
-  const { dict, tr } = useLanguage();
+  const { dict, tr, formatLocale } = useLanguage();
 
   const [displayName, setDisplayName] = useState(data.profile.displayName);
   const [avatarColor, setAvatarColor] = useState(data.profile.avatarColor);
@@ -121,6 +143,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [vaultStatusMsg, setVaultStatusMsg] = useState<string | null>(null);
   const [vaultError, setVaultError] = useState<string | null>(null);
   const [vaultVersion, setVaultVersion] = useState(0);
+  const [bioAvailable, setBioAvailable] = useState(false);
+  const [bioEnabled, setBioEnabled] = useState(false);
+  const [bioBusy, setBioBusy] = useState(false);
+  const [notifPerm, setNotifPerm] = useState<'granted' | 'denied' | 'prompt'>('prompt');
+  const [enablingNotif, setEnablingNotif] = useState(false);
+  const [revokingDeviceId, setRevokingDeviceId] = useState<string | null>(null);
+  const [deviceActionMsg, setDeviceActionMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setDisplayName(data.profile.displayName);
@@ -137,6 +166,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       typeof data.profile.weeklyReviewDay === 'number' ? data.profile.weeklyReviewDay : 0
     );
   }, [data.profile]);
+
+  useEffect(() => {
+    let mounted = true;
+    void checkBiometricSupport().then((info) => {
+      if (mounted) setBioAvailable(info.available);
+    });
+    if (user) {
+      void isBiometricLockOptedIn(user.uid).then((enabled) => {
+        if (mounted) setBioEnabled(enabled);
+      });
+    }
+    void getNotificationPermissionStatus().then((perm) => {
+      if (mounted) setNotifPerm(perm);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [user]);
 
   const inspection = useMemo(() => {
     void vaultVersion;
@@ -205,8 +252,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (!user) return;
     setVaultError(null);
     clearLocalVault(user.uid);
+    if (onClearOfflineQueue) {
+      void onClearOfflineQueue();
+    }
     setVaultVersion((v) => v + 1);
     setVaultStatusMsg(dict.settings.cacheClearedMsg);
+  };
+
+  const handleToggleBiometric = async () => {
+    if (!user) return;
+    setBioBusy(true);
+    setVaultError(null);
+    setVaultStatusMsg(null);
+    try {
+      if (bioEnabled) {
+        await disableBiometricAppLock(user.uid);
+        setBioEnabled(false);
+        onBiometricPreferenceChanged?.(false);
+      } else {
+        const ok = await enableBiometricAppLock(
+          user.uid,
+          dict.mobile.biometricPromptTitle,
+          dict.mobile.biometricPromptReason
+        );
+        if (ok) {
+          setBioEnabled(true);
+          onBiometricPreferenceChanged?.(true);
+          setVaultStatusMsg(dict.mobile.biometricEnabledStatus);
+        } else {
+          setVaultError(dict.mobile.biometricFailedMsg);
+        }
+      }
+    } finally {
+      setBioBusy(false);
+    }
+  };
+
+  const handleEnableDeviceNotifications = async () => {
+    setEnablingNotif(true);
+    try {
+      const res = await requestAndRegisterNotifications();
+      setNotifPerm(res.permission);
+    } finally {
+      setEnablingNotif(false);
+    }
   };
 
   const handleExportEncryptedBackup = async (e: React.FormEvent) => {
@@ -524,6 +613,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {dict.smartManual.noPressureNote}
               </p>
+
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    <BellRing className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>{dict.mobile.notificationsNativeTitle}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {dict.mobile.notificationsNativeDesc}
+                  </p>
+                </div>
+                {notifPerm === 'granted' ? (
+                  <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                    {dict.mobile.alertsEnabledStatus}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={enablingNotif}
+                    onClick={handleEnableDeviceNotifications}
+                    className={`${secondaryBtnClassName} text-xs px-3 py-1.5`}
+                  >
+                    {notifPerm === 'denied'
+                      ? dict.mobile.alertsDeniedStatus
+                      : dict.mobile.enableMobileAlertsBtn}
+                  </button>
+                )}
+              </div>
             </div>
 
             {profileError && (
@@ -654,6 +771,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <span>{dict.settings.clearCacheBtn}</span>
               </button>
             </div>
+
+            <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                  <Fingerprint className="w-4 h-4 text-[#0F2942] dark:text-emerald-400 shrink-0" />
+                  <span>{dict.mobile.biometricTitle}</span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {bioAvailable || isNativeApp()
+                    ? dict.mobile.biometricDesc
+                    : dict.mobile.biometricUnavailableMsg}
+                </p>
+              </div>
+              {bioAvailable && (
+                <button
+                  type="button"
+                  disabled={bioBusy}
+                  onClick={handleToggleBiometric}
+                  className={`${
+                    bioEnabled ? secondaryBtnClassName : primaryBtnClassName
+                  } text-xs px-3 py-1.5 shrink-0`}
+                >
+                  {bioEnabled
+                    ? dict.mobile.biometricDisableBtn
+                    : dict.mobile.biometricEnableBtn}
+                </button>
+              )}
+            </div>
           </Panel>
 
           <Panel className="p-6">
@@ -782,6 +927,148 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
           </Panel>
         </div>
+      </div>
+
+      {/* Connected Devices & Cross-Device Audit Trail */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <Panel className="lg:col-span-6 p-6">
+          <div className="flex items-center gap-2 text-[#0F2942] dark:text-emerald-400">
+            <Smartphone className="w-4 h-4 shrink-0" />
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              {dict.sync.devicesTitle}
+            </h3>
+          </div>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            {dict.sync.devicesSubtitle}
+          </p>
+
+          {deviceActionMsg && (
+            <div className="mt-3 p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-300">
+              {deviceActionMsg}
+            </div>
+          )}
+
+          <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
+            {(data.devices ?? []).length === 0 ? (
+              <p className="py-4 text-xs text-slate-500 dark:text-slate-400">
+                {dict.sync.noDevices}
+              </p>
+            ) : (
+              (data.devices ?? []).map((dev) => {
+                const isCurrent = Boolean(currentDeviceId && dev.deviceId === currentDeviceId);
+                const platformLabel =
+                  dev.platform === 'android'
+                    ? dict.sync.platformAndroid
+                    : dev.platform === 'ios'
+                      ? dict.sync.platformIos
+                      : dict.sync.platformWeb;
+                const Icon = dev.platform === 'web' ? Monitor : Smartphone;
+                const formattedLastSeen = new Date(dev.lastSeenAt).toLocaleString(
+                  formatLocale(data.profile.locale),
+                  { dateStyle: 'medium', timeStyle: 'short' }
+                );
+                return (
+                  <div
+                    key={dev.id}
+                    className="py-3 flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                        <Icon className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {dev.deviceName}
+                          </span>
+                          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            {platformLabel}
+                          </span>
+                          {isCurrent && (
+                            <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                              · {dict.sync.currentDevice}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {dict.sync.lastSeenPrefix}: {formattedLastSeen}
+                        </div>
+                      </div>
+                    </div>
+                    {!isCurrent && onRevokeDevice && (
+                      <button
+                        type="button"
+                        disabled={revokingDeviceId === dev.deviceId}
+                        onClick={async () => {
+                          setRevokingDeviceId(dev.deviceId);
+                          setDeviceActionMsg(null);
+                          try {
+                            await onRevokeDevice(dev.deviceId);
+                            setDeviceActionMsg(dict.sync.deviceRevokedToast);
+                          } finally {
+                            setRevokingDeviceId(null);
+                          }
+                        }}
+                        className={`${secondaryBtnClassName} text-xs px-2.5 py-1.5 text-rose-700 dark:text-rose-400 shrink-0`}
+                      >
+                        {revokingDeviceId === dev.deviceId
+                          ? dict.sync.revokingDevice
+                          : dict.sync.revokeDevice}
+                      </button>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </Panel>
+
+        <Panel className="lg:col-span-6 p-6">
+          <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
+            <History className="w-4 h-4 shrink-0" />
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              {dict.sync.auditTrailTitle}
+            </h3>
+          </div>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            {dict.sync.auditTrailSubtitle}
+          </p>
+
+          <div className="mt-4 max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+            {(data.auditLogs ?? []).length === 0 ? (
+              <p className="py-4 text-xs text-slate-500 dark:text-slate-400">
+                {dict.sync.noAuditLogs}
+              </p>
+            ) : (
+              (data.auditLogs ?? []).slice(0, 20).map((entry) => {
+                const platformLabel =
+                  entry.platform === 'android'
+                    ? dict.sync.platformAndroid
+                    : entry.platform === 'ios'
+                      ? dict.sync.platformIos
+                      : dict.sync.platformWeb;
+                return (
+                  <div key={entry.id} className="py-2.5 flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {entry.summary}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        {platformLabel} · {entry.action}
+                      </div>
+                    </div>
+                    <span className="text-[11px] text-slate-400 dark:text-slate-500 font-mono-num shrink-0">
+                      {new Date(entry.createdAt).toLocaleString(
+                        formatLocale(data.profile.locale),
+                        { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+                      )}
+                    </span>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </Panel>
       </div>
     </div>
   );

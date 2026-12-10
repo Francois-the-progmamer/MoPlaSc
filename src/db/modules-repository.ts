@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   accounts,
@@ -27,6 +27,11 @@ import {
 } from '../lib/gemini-assistant.ts';
 import { convertCurrency } from '../lib/currency.ts';
 import { getOrCreateUserAndWorkspace, PolicyError } from './repository.ts';
+import {
+  type AuditContext,
+  bumpHouseholdSyncVersion,
+  recordAuditLog,
+} from './sync-repository.ts';
 import type { InstallmentFrequency } from '../types/finance.ts';
 
 function toMoneyString(value: number): string {
@@ -325,6 +330,17 @@ export async function createDebt(
       );
     }
 
+    await bumpHouseholdSyncVersion(tx, ctx.householdId);
+    await recordAuditLog(tx, {
+      householdId: ctx.householdId,
+      actorUid: uid,
+      entityType: 'debt',
+      entityId: createdDebt.id,
+      action: 'create',
+      summary: `Created debt "${createdDebt.title}" (${createdDebt.currency} ${createdDebt.principalAmount})`,
+      after: { id: createdDebt.id, title: createdDebt.title, remainingAmount: createdDebt.remainingAmount },
+    });
+
     return createdDebt;
   });
 }
@@ -517,7 +533,8 @@ export async function recordDebtPayment(
     accountId?: number | null;
     notes?: string | null;
     recordLedgerTransaction?: boolean;
-  }
+  },
+  audit?: AuditContext
 ) {
   const ctx = await getOrCreateUserAndWorkspace(uid, email, undefined, householdId);
   if (!hasPermission(ctx.role, 'debts:manage')) {
@@ -567,6 +584,7 @@ export async function recordDebtPayment(
       .set({
         remainingAmount: toMoneyString(nextRemaining),
         status: nextStatus,
+        version: sql`${debts.version} + 1`,
         updatedAt: new Date(),
       })
       .where(eq(debts.id, debt.id));
@@ -644,6 +662,7 @@ export async function recordDebtPayment(
         .update(accounts)
         .set({
           balance: toMoneyString(parseMoney(acc.balance) + delta),
+          version: sql`${accounts.version} + 1`,
           updatedAt: new Date(),
         })
         .where(eq(accounts.id, acc.id));
@@ -700,6 +719,20 @@ export async function recordDebtPayment(
         notes: input.notes?.trim() || null,
       })
       .returning();
+
+    await bumpHouseholdSyncVersion(tx, ctx.householdId);
+    await recordAuditLog(tx, {
+      householdId: ctx.householdId,
+      actorUid: uid,
+      deviceId: audit?.deviceId,
+      platform: audit?.platform,
+      entityType: 'debt_payment',
+      entityId: createdPayment.id,
+      action: 'create',
+      summary: `Recorded repayment ${debt.currency} ${createdPayment.amount} for "${debt.title}"`,
+      before: { remainingAmount: debt.remainingAmount },
+      after: { remainingAmount: toMoneyString(nextRemaining), status: nextStatus },
+    });
 
     return createdPayment;
   });
@@ -1275,6 +1308,7 @@ export async function updateReservation(
           .update(accounts)
           .set({
             balance: toMoneyString(parseMoney(acc.balance) + delta),
+            version: sql`${accounts.version} + 1`,
             updatedAt: new Date(),
           })
           .where(eq(accounts.id, acc.id));
@@ -1306,12 +1340,17 @@ export async function updateReservation(
         if (goal && canAccessScopedRecord(goal, uid)) {
           await tx
             .update(savingsGoals)
-            .set({ currentAmount: toMoneyString(parseMoney(goal.currentAmount) + amt) })
+            .set({
+              currentAmount: toMoneyString(parseMoney(goal.currentAmount) + amt),
+              version: sql`${savingsGoals.version} + 1`,
+              updatedAt: new Date(),
+            })
             .where(eq(savingsGoals.id, goal.id));
         }
       }
     }
 
+    await bumpHouseholdSyncVersion(tx, ctx.householdId);
     return updated;
   });
 }

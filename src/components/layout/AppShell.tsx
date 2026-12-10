@@ -16,14 +16,20 @@ import {
   Menu,
   Moon,
   Plus,
+  RefreshCw,
   Sun,
   Target,
+  Trash2,
   Wallet,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { useTheme } from '../../context/ThemeContext';
 import { localizeNotification, translateRole } from '../../i18n';
+import { formatCurrency } from '../../lib/formatters';
+import type { OfflineTransactionDraft } from '../../lib/offline-queue';
+import type { SyncConnectionStatus } from '../../lib/sync-client';
 import {
   AppLanguage,
   AppNotification,
@@ -32,6 +38,7 @@ import {
   WorkspaceSummary,
 } from '../../types/finance';
 import { LanguageSwitcher } from '../ui/LanguageSwitcher';
+import { Modal, primaryBtnClassName, secondaryBtnClassName } from '../ui/Primitives';
 
 type MainGroupId = 'home' | 'money' | 'plan' | 'debts' | 'more';
 
@@ -101,9 +108,17 @@ interface AppShellProps {
   onQuickAddDebt?: () => void;
   onQuickRecordRepayment?: () => void;
   isPassphraseProtected: boolean;
+  isLockEnabled?: boolean;
   onLockVault: () => void;
   onSignOut: () => void;
   onChangeLanguage?: (lang: AppLanguage) => Promise<void> | void;
+  isOnline?: boolean;
+  offlineDrafts?: OfflineTransactionDraft[];
+  syncingOffline?: boolean;
+  onSyncOfflineDrafts?: () => Promise<unknown>;
+  onDiscardOfflineDraft?: (clientRequestId: string) => Promise<void>;
+  syncStatus?: SyncConnectionStatus;
+  lastSyncedAt?: string | null;
   children: React.ReactNode;
 }
 
@@ -129,9 +144,17 @@ export const AppShell: React.FC<AppShellProps> = ({
   onQuickAddDebt,
   onQuickRecordRepayment,
   isPassphraseProtected,
+  isLockEnabled = false,
   onLockVault,
   onSignOut,
   onChangeLanguage,
+  isOnline = true,
+  offlineDrafts = [],
+  syncingOffline = false,
+  onSyncOfflineDrafts,
+  onDiscardOfflineDraft,
+  syncStatus = 'live',
+  lastSyncedAt = null,
   children,
 }) => {
   const { resolvedTheme, toggleTheme } = useTheme();
@@ -139,6 +162,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [mobileOpen, setMobileOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [draftsModalOpen, setDraftsModalOpen] = useState(false);
   const [logoError, setLogoError] = useState(false);
   const bellRef = useRef<HTMLDivElement>(null);
   const quickAddRef = useRef<HTMLDivElement>(null);
@@ -202,7 +226,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   };
 
   const sidebarContent = (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full safe-pt safe-pb">
       <div className="px-4 py-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <button
@@ -368,7 +392,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       )}
 
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 h-14 px-4 sm:px-8 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 print:hidden">
+        <header className="sticky top-0 z-30 min-h-14 safe-pt px-4 sm:px-8 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 print:hidden">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -407,6 +431,40 @@ export const AppShell: React.FC<AppShellProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {(() => {
+              const effectiveStatus: SyncConnectionStatus = !isOnline ? 'offline' : syncStatus;
+              const statusLabel =
+                effectiveStatus === 'live'
+                  ? dict.sync.live
+                  : effectiveStatus === 'offline'
+                    ? dict.sync.offline
+                    : effectiveStatus === 'reconnecting'
+                      ? dict.sync.reconnecting
+                      : dict.sync.syncing;
+              const dotClass =
+                effectiveStatus === 'live'
+                  ? 'bg-emerald-500'
+                  : effectiveStatus === 'offline'
+                    ? 'bg-slate-400'
+                    : 'bg-amber-500 animate-pulse';
+              const syncTitle = lastSyncedAt
+                ? tr(dict.sync.lastSynced, {
+                    time: new Date(lastSyncedAt).toLocaleTimeString(locale, {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    }),
+                  })
+                : statusLabel;
+              return (
+                <div
+                  title={syncTitle}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300"
+                >
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`} />
+                  <span>{statusLabel}</span>
+                </div>
+              );
+            })()}
             <div className="hidden md:inline-flex">
               <LanguageSwitcher onSelectLanguage={onChangeLanguage} compact />
             </div>
@@ -530,7 +588,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               )}
             </div>
 
-            {isPassphraseProtected && (
+            {(isPassphraseProtected || isLockEnabled) && (
               <button
                 type="button"
                 onClick={onLockVault}
@@ -697,6 +755,59 @@ export const AppShell: React.FC<AppShellProps> = ({
               </div>
             )}
           </div>
+          {(!isOnline || offlineDrafts.length > 0) && (
+            <div
+              role="status"
+              className={`mb-5 px-4 py-3 rounded-xl border flex flex-wrap items-center justify-between gap-3 text-xs print:hidden ${
+                !isOnline
+                  ? 'border-amber-200 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200'
+                  : offlineDrafts.some((d) => d.status === 'sync_failed')
+                    ? 'border-rose-200 dark:border-rose-800 bg-rose-50/90 dark:bg-rose-950/40 text-rose-900 dark:text-rose-200'
+                    : 'border-sky-200 dark:border-sky-800 bg-sky-50/90 dark:bg-sky-950/40 text-sky-900 dark:text-sky-200'
+              }`}
+            >
+              <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                <WifiOff className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
+                <div className="min-w-0">
+                  <div className="font-semibold">
+                    {!isOnline
+                      ? dict.mobile.offlineModeTitle
+                      : offlineDrafts.some((d) => d.status === 'sync_failed')
+                        ? tr(dict.mobile.failedDraftsTitle, { count: offlineDrafts.length })
+                        : tr(dict.mobile.unsyncedDraftsTitle, { count: offlineDrafts.length })}
+                  </div>
+                  {!isOnline && (
+                    <div className="text-[11px] opacity-85 mt-0.5">
+                      {dict.mobile.offlineModeDesc}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {offlineDrafts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setDraftsModalOpen(true)}
+                    className="px-2.5 py-1.5 rounded-lg border border-current/25 font-medium hover:bg-white/50 dark:hover:bg-slate-900/40 cursor-pointer"
+                  >
+                    {dict.mobile.reviewDraftsBtn}
+                  </button>
+                )}
+                {isOnline && offlineDrafts.length > 0 && onSyncOfflineDrafts && (
+                  <button
+                    type="button"
+                    disabled={syncingOffline}
+                    onClick={() => void onSyncOfflineDrafts()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0F2942] dark:bg-emerald-600 text-white font-semibold hover:opacity-90 disabled:opacity-60 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncingOffline ? 'animate-spin' : ''}`} />
+                    <span>{syncingOffline ? dict.mobile.syncingBtn : dict.mobile.syncNowBtn}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {children}
         </main>
       </div>
@@ -704,7 +815,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Compact 5-Tab Mobile Bottom Navigation */}
       <nav
         aria-label={dict.shell.primaryNavAria}
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center print:hidden"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 min-h-16 safe-pb bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center print:hidden"
       >
         {MAIN_GROUPS.map((group) => {
           const Icon = group.icon;
@@ -715,7 +826,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               type="button"
               onClick={() => handleNavClick(group.defaultSection)}
               aria-current={active ? 'page' : undefined}
-              className={`h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 px-1 transition-colors cursor-pointer ${
+              className={`h-full min-h-[48px] py-1.5 flex flex-col items-center justify-center gap-0.5 px-1 transition-colors cursor-pointer ${
                 active
                   ? 'text-[#0F2942] dark:text-emerald-400 font-semibold'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -729,6 +840,93 @@ export const AppShell: React.FC<AppShellProps> = ({
           );
         })}
       </nav>
+
+      <Modal
+        open={draftsModalOpen}
+        onClose={() => setDraftsModalOpen(false)}
+        title={dict.mobile.draftQueueModalTitle}
+        subtitle={dict.mobile.draftQueueModalSubtitle}
+        maxWidth="max-w-lg"
+      >
+        <div className="space-y-4">
+          {offlineDrafts.length === 0 ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400 py-4 text-center">
+              {dict.simplicity.noAlertsCalm}
+            </p>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-72 overflow-y-auto">
+              {offlineDrafts.map((draft) => (
+                <div
+                  key={draft.clientRequestId}
+                  className="py-3 flex items-start justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {draft.payload.merchant}
+                      </span>
+                      <span
+                        className={`text-[11px] font-medium px-1.5 py-0.5 rounded ${
+                          draft.status === 'sync_failed'
+                            ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                            : 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
+                        }`}
+                      >
+                        {draft.status === 'sync_failed'
+                          ? dict.mobile.statusSyncFailed
+                          : dict.mobile.statusPendingSync}
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono-num">
+                      {formatCurrency(draft.payload.amount, currency, locale)} · {draft.payload.date} ·{' '}
+                      {dict.transactions[draft.payload.type]}
+                    </div>
+                    {draft.lastError && (
+                      <div className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">
+                        {draft.lastError}
+                      </div>
+                    )}
+                  </div>
+                  {onDiscardOfflineDraft && (
+                    <button
+                      type="button"
+                      onClick={() => void onDiscardOfflineDraft(draft.clientRequestId)}
+                      title={dict.mobile.discardDraftBtn}
+                      aria-label={dict.mobile.discardDraftBtn}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => setDraftsModalOpen(false)}
+              className={secondaryBtnClassName}
+            >
+              {dict.common.close}
+            </button>
+            {isOnline && offlineDrafts.length > 0 && onSyncOfflineDrafts && (
+              <button
+                type="button"
+                disabled={syncingOffline}
+                onClick={async () => {
+                  await onSyncOfflineDrafts();
+                  setDraftsModalOpen(false);
+                }}
+                className={primaryBtnClassName}
+              >
+                {syncingOffline ? dict.mobile.syncingBtn : dict.mobile.retryAllBtn}
+              </button>
+            )}
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

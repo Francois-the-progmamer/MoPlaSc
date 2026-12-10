@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   accounts,
@@ -9,6 +9,11 @@ import {
   weeklyReconciliations,
 } from './schema.ts';
 import { getOrCreateUserAndWorkspace, PolicyError } from './repository.ts';
+import {
+  type AuditContext,
+  bumpHouseholdSyncVersion,
+  recordAuditLog,
+} from './sync-repository.ts';
 import {
   canAccessAccount,
   canAccessScopedRecord,
@@ -57,7 +62,8 @@ export async function createTransactionBatch(
   email: string,
   householdId: number | undefined,
   rows: BatchTransactionItemInput[],
-  options?: { markDailyCheckinDate?: string }
+  options?: { markDailyCheckinDate?: string },
+  audit?: AuditContext
 ) {
   const ctx = await getOrCreateUserAndWorkspace(uid, email, undefined, householdId);
   if (!hasPermission(ctx.role, 'transactions:create')) {
@@ -238,7 +244,11 @@ export async function createTransactionBatch(
     for (const acc of accountCache.values()) {
       await tx
         .update(accounts)
-        .set({ balance: acc.balance, updatedAt: new Date() })
+        .set({
+          balance: acc.balance,
+          version: sql`${accounts.version} + 1`,
+          updatedAt: new Date(),
+        })
         .where(eq(accounts.id, acc.id));
     }
 
@@ -274,6 +284,19 @@ export async function createTransactionBatch(
         });
       }
     }
+
+    await bumpHouseholdSyncVersion(tx, ctx.householdId);
+    await recordAuditLog(tx, {
+      householdId: ctx.householdId,
+      actorUid: uid,
+      deviceId: audit?.deviceId,
+      platform: audit?.platform,
+      entityType: 'transaction_batch',
+      entityId: createdRows[0]?.id ?? null,
+      action: 'create',
+      summary: `Batch recorded ${createdRows.length} transaction(s)`,
+      after: { count: createdRows.length },
+    });
 
     return { count: createdRows.length, transactions: createdRows };
   });
@@ -592,11 +615,13 @@ export async function verifyAccountBalanceWithAdjustment(
         balance: toMoneyString(nextBalance),
         lastVerifiedAt: new Date(),
         lastVerifiedBalance: toMoneyString(input.actualBalance),
+        version: sql`${accounts.version} + 1`,
         updatedAt: new Date(),
       })
       .where(eq(accounts.id, acc.id))
       .returning();
 
+    await bumpHouseholdSyncVersion(tx, ctx.householdId);
     return {
       account: updatedAccount,
       transaction: createdTransaction,

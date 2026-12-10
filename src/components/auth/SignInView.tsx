@@ -16,6 +16,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { useTheme } from '../../context/ThemeContext';
+import { isNativeApp } from '../../lib/mobile';
 import { LanguageSwitcher } from '../ui/LanguageSwitcher';
 import { inputClassName } from '../ui/Primitives';
 
@@ -157,7 +158,7 @@ export const SignInView: React.FC = () => {
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* 3-Zone Navigation Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 safe-pt border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <a href="#top" className="flex items-center gap-2.5 shrink-0">
             {!logoError ? (
@@ -570,6 +571,11 @@ export const SignInView: React.FC = () => {
                             : dict.auth.continueGoogle}
                       </span>
                     </button>
+                    {isNativeApp() && (
+                      <p className="mt-2.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        {dict.mobile.googleNativeNote}
+                      </p>
+                    )}
                   </>
                 )}
 

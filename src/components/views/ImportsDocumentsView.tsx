@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { readSheet } from 'read-excel-file/browser';
 import {
   AlertTriangle,
+  Camera,
   CheckCircle2,
   Download,
   FileSpreadsheet,
@@ -14,6 +15,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { translateCategoryName } from '../../i18n';
 import { apiRequest } from '../../lib/api';
 import { formatCurrency, formatDateShort, toNumber } from '../../lib/formatters';
+import { captureReceiptDocument } from '../../lib/mobile';
 import { RecordScope, StoredDocument, WorkspaceData } from '../../types/finance';
 import {
   ConfirmDialog,
@@ -208,6 +210,7 @@ export const ImportsDocumentsView: React.FC<ImportsDocumentsViewProps> = ({
   const [docType, setDocType] = useState('statement');
   const [docScope, setDocScope] = useState<RecordScope>('personal');
   const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [capturingPhoto, setCapturingPhoto] = useState(false);
   const [confirmDeleteDoc, setConfirmDeleteDoc] = useState<StoredDocument | null>(null);
   const [deletingDoc, setDeletingDoc] = useState(false);
 
@@ -527,6 +530,34 @@ export const ImportsDocumentsView: React.FC<ImportsDocumentsViewProps> = ({
     }
   };
 
+  const handleCaptureReceiptPhoto = async () => {
+    setImportError(null);
+    setCapturingPhoto(true);
+    try {
+      const captured = await captureReceiptDocument();
+      if (!captured) return;
+      setUploadingDoc(true);
+      await onUploadDocument({
+        title: docTitle.trim() || captured.fileName,
+        fileName: captured.fileName,
+        mimeType: captured.mimeType,
+        sizeBytes: captured.sizeBytes,
+        docType: 'receipt',
+        scope: docScope,
+        contentBase64: captured.base64,
+      });
+      setDocTitle('');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!/cancel/i.test(msg)) {
+        setImportError(msg || dict.mobile.cameraErrorMsg);
+      }
+    } finally {
+      setCapturingPhoto(false);
+      setUploadingDoc(false);
+    }
+  };
+
   const handleDownloadDoc = async (docId: number) => {
     setImportError(null);
     try {
@@ -816,7 +847,7 @@ export const ImportsDocumentsView: React.FC<ImportsDocumentsViewProps> = ({
           </div>
 
           {canManageDocs && (
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 mb-5 p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 mb-5 p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
               <input
                 value={docTitle}
                 onChange={(e) => setDocTitle(e.target.value)}
@@ -844,15 +875,25 @@ export const ImportsDocumentsView: React.FC<ImportsDocumentsViewProps> = ({
                 <option value="personal">{c.privatePersonal}</option>
                 <option value="shared">{c.sharedHousehold}</option>
               </select>
-              <label className={`${secondaryBtnClassName} text-xs py-1.5 px-3 text-center cursor-pointer`}>
-                <span>{uploadingDoc ? imp.uploadingDoc : imp.uploadFileBtn}</span>
+              <label className={`${secondaryBtnClassName} text-xs py-1.5 px-3 text-center cursor-pointer inline-flex items-center justify-center gap-1.5`}>
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span>{uploadingDoc && !capturingPhoto ? imp.uploadingDoc : imp.uploadFileBtn}</span>
                 <input
                   type="file"
-                  disabled={uploadingDoc}
+                  disabled={uploadingDoc || capturingPhoto}
                   onChange={handleUploadStandaloneDoc}
                   className="hidden"
                 />
               </label>
+              <button
+                type="button"
+                onClick={handleCaptureReceiptPhoto}
+                disabled={uploadingDoc || capturingPhoto}
+                className={`${secondaryBtnClassName} text-xs py-1.5 px-3 inline-flex items-center justify-center gap-1.5`}
+              >
+                <Camera className="w-3.5 h-3.5 shrink-0" />
+                <span>{capturingPhoto ? dict.mobile.capturingPhotoBtn : dict.mobile.cameraSnapBtn}</span>
+              </button>
             </div>
           )}
 

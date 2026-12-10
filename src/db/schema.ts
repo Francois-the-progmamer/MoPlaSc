@@ -7,6 +7,7 @@ import {
   serial,
   text,
   timestamp,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
@@ -39,6 +40,7 @@ export const households = pgTable('households', {
   monthlyIncomeTarget: numeric('monthly_income_target', { precision: 14, scale: 2 })
     .notNull()
     .default('0'),
+  syncVersion: integer('sync_version').notNull().default(1),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -75,6 +77,7 @@ export const accounts = pgTable('accounts', {
   encryptedNotes: text('encrypted_notes'),
   lastVerifiedAt: timestamp('last_verified_at'),
   lastVerifiedBalance: numeric('last_verified_balance', { precision: 14, scale: 2 }),
+  version: integer('version').notNull().default(1),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -128,6 +131,8 @@ export const transactions = pgTable('transactions', {
   summaryOriginalAmount: numeric('summary_original_amount', { precision: 14, scale: 2 }),
   deductedFromSummaryId: integer('deducted_from_summary_id'),
   absorbedSummaryAmount: numeric('absorbed_summary_amount', { precision: 14, scale: 2 }),
+  version: integer('version').notNull().default(1),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -209,6 +214,8 @@ export const savingsGoals = pgTable('savings_goals', {
   linkedAccountId: integer('linked_account_id').references(() => accounts.id, {
     onDelete: 'set null',
   }),
+  version: integer('version').notNull().default(1),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -326,6 +333,7 @@ export const debts = pgTable('debts', {
     onDelete: 'set null',
   }),
   notes: text('notes'),
+  version: integer('version').notNull().default(1),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -510,6 +518,47 @@ export const aiMessages = pgTable('ai_messages', {
   userUid: text('user_uid').notNull(),
   role: text('role').notNull(), // 'user' | 'assistant'
   content: text('content').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const apiIdempotencyKeys = pgTable('api_idempotency_keys', {
+  cacheKey: text('cache_key').primaryKey(),
+  responseStatus: integer('response_status').notNull().default(201),
+  responseJson: text('response_json').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const deviceSessions = pgTable(
+  'device_sessions',
+  {
+    id: serial('id').primaryKey(),
+    uid: text('uid').notNull(),
+    deviceId: text('device_id').notNull(),
+    deviceName: text('device_name').notNull(),
+    platform: text('platform').notNull().default('web'), // 'web' | 'android' | 'ios'
+    appVersion: text('app_version').notNull().default('1.0.0'),
+    pushToken: text('push_token'),
+    lastSeenAt: timestamp('last_seen_at').defaultNow().notNull(),
+    revokedAt: timestamp('revoked_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('device_sessions_uid_device_idx').on(table.uid, table.deviceId)]
+);
+
+export const financialAuditLogs = pgTable('financial_audit_logs', {
+  id: serial('id').primaryKey(),
+  householdId: integer('household_id')
+    .references(() => households.id, { onDelete: 'cascade' })
+    .notNull(),
+  actorUid: text('actor_uid').notNull(),
+  deviceId: text('device_id'),
+  platform: text('platform').default('web'),
+  entityType: text('entity_type').notNull(),
+  entityId: integer('entity_id'),
+  action: text('action').notNull(),
+  summary: text('summary').notNull(),
+  beforeJson: text('before_json'),
+  afterJson: text('after_json'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

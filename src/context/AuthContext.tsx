@@ -1,15 +1,17 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
+  getRedirectResult,
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
   User,
 } from 'firebase/auth';
-import { auth, googleAuthProvider } from '../lib/firebase';
+import { auth, googleAuthProvider, isCapacitorNative } from '../lib/firebase';
 import { normalizeCurrencyCode } from '../lib/currency';
 
 export type AuthErrorCode =
@@ -134,6 +136,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   const pendingSignUpRef = useRef(false);
 
   useEffect(() => {
+    void getRedirectResult(auth)
+      .then((res) => {
+        if (res?.user && !getStoredSessionCurrency(res.user.uid)) {
+          setSessionCurrency(null);
+          setNeedsSessionCurrency(true);
+        }
+      })
+      .catch((err) => {
+        if (err) {
+          setAuthErrorCode(mapFirebaseAuthCode(err));
+        }
+      });
+
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       if (pendingSignUpRef.current) {
         return;
@@ -178,6 +193,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
         setNeedsSessionCurrency(true);
       }
     } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (
+        isCapacitorNative() &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment')
+      ) {
+        try {
+          await signInWithRedirect(auth, googleAuthProvider);
+          return;
+        } catch (redirectErr) {
+          setAuthErrorCode(mapFirebaseAuthCode(redirectErr));
+          throw redirectErr;
+        }
+      }
       setAuthErrorCode(mapFirebaseAuthCode(err));
       throw err;
     }

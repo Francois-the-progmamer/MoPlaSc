@@ -1,13 +1,21 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import { createServer } from 'http';
 import path from 'path';
-import { type AuthRequest, requireAuth } from './src/middleware/auth.ts';
+import { pathToFileURL } from 'url';
+import {
+  type AuthRequest,
+  createRequireAuth,
+  type TokenVerifier,
+} from './src/middleware/auth.ts';
 import type { HouseholdRole } from './src/middleware/policies.ts';
+import { createRateLimiter } from './src/middleware/rate-limit.ts';
 import {
   AiServiceError,
   parsePdfStatementWithGemini,
   type SupportedAiLanguage,
 } from './src/lib/gemini-assistant.ts';
+import { attachSyncHub, type SyncHub } from './src/lib/sync-hub.ts';
 import {
   addHouseholdMember,
   clearAiHistory,
@@ -30,6 +38,7 @@ import {
   deleteTransaction,
   dismissAiDraft,
   getDocumentDownload,
+  getOrCreateUserAndWorkspace,
   getWorkspaceData,
   markBillPaid,
   PolicyError,
@@ -79,15 +88,53 @@ import {
   verifyAccountBalanceWithAdjustment,
   type BatchTransactionItemInput,
 } from './src/db/smart-manual-repository.ts';
+import {
+  type AuditContext,
+  getHouseholdSyncStatus,
+  listAuditLogs,
+  listDeviceSessions,
+  normalizePlatform,
+  registerOrTouchDeviceSession,
+  revokeDeviceSession,
+} from './src/db/sync-repository.ts';
+import {
+  buildScopedIdempotencyKey,
+  extractIdempotencyKey,
+  runIdempotent,
+} from './src/lib/idempotency.ts';
 
-const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-app.use(express.json({ limit: '8mb' }));
+const ALLOWED_ORIGINS = new Set<string>([
+  'capacitor://localhost',
+  'ionic://localhost',
+  'https://localhost',
+  'http://localhost',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+]);
+
+for (const envOrigin of [
+  process.env.APP_URL,
+  ...(process.env.MOBILE_ALLOWED_ORIGINS || '').split(','),
+]) {
+  if (typeof envOrigin === 'string' && envOrigin.trim()) {
+    try {
+      const normalized = new URL(envOrigin.trim()).origin;
+      ALLOWED_ORIGINS.add(normalized);
+    } catch {
+      // Ignore malformed origin env value
+    }
+  }
+}
 
 function handleError(res: Response, error: unknown, fallbackMessage: string) {
   if (error instanceof PolicyError) {
-    return res.status(error.status).json({ error: error.message });
+    return res.status(error.status).json({
+      error: error.message,
+      ...(error.code ? { code: error.code } : {}),
+      ...(error.serverRecord !== undefined ? { serverRecord: error.serverRecord } : {}),
+    });
   }
   console.error(fallbackMessage, error);
   return res.status(500).json({ error: fallbackMessage });
@@ -113,9 +160,190 @@ function getIdentity(req: AuthRequest) {
   return { uid, email, name, householdId };
 }
 
-app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ status: 'ok', service: 'moplasc' });
-});
+function getAuditContext(req: AuthRequest): AuditContext {
+  return {
+    deviceId: req.deviceContext?.deviceId ?? null,
+    platform: req.deviceContext?.platform ?? 'web',
+  };
+}
+
+export async function createMoPlaScApp(options?: {
+  verifyToken?: TokenVerifier;
+  attachFrontend?: boolean;
+}) {
+  const app = express();
+  app.set('trust proxy', 1);
+
+  const httpServer = createServer(app);
+  const syncHub: SyncHub = attachSyncHub(httpServer, {
+    verifyToken: options?.verifyToken,
+  });
+  const requireAuth = createRequireAuth(options?.verifyToken);
+
+  const apiLimiter = createRateLimiter({
+    name: 'api-standard',
+    windowMs: 60_000,
+    max: Number(process.env.MOPLASC_API_RATE_LIMIT) || 240,
+    skip: (req) => req.path === '/health',
+  });
+
+  const aiLimiter = createRateLimiter({
+    name: 'api-ai',
+    windowMs: 60_000,
+    max: Number(process.env.MOPLASC_AI_RATE_LIMIT) || 25,
+  });
+
+  const emitSync = async (
+    req: AuthRequest,
+    resolvedHouseholdId: number | undefined,
+    eventType: string,
+    entityType: string,
+    entityId?: number | null
+  ) => {
+    try {
+      const { uid, email, name, householdId } = getIdentity(req);
+      let targetHouseholdId = resolvedHouseholdId ?? householdId;
+      if (!targetHouseholdId) {
+        const ctx = await getOrCreateUserAndWorkspace(uid, email, name, undefined);
+        targetHouseholdId = ctx.householdId;
+      }
+      await syncHub.broadcastHouseholdEvent({
+        householdId: targetHouseholdId,
+        eventType,
+        entityType,
+        entityId: entityId ?? null,
+        actorUid: uid,
+        sourceDeviceId: req.deviceContext?.deviceId ?? null,
+      });
+    } catch (err) {
+      console.warn('Non-fatal sync broadcast error:', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && ALLOWED_ORIGINS.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Authorization, Content-Type, X-Household-Id, X-Idempotency-Key, X-Device-Id, X-Device-Platform'
+      );
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        'X-Idempotent-Replay, X-RateLimit-Limit, X-RateLimit-Remaining'
+      );
+      res.setHeader('Access-Control-Max-Age', '86400');
+    }
+    if (req.method === 'OPTIONS') {
+      return res.sendStatus(204);
+    }
+    return next();
+  });
+
+  app.use(express.json({ limit: '8mb' }));
+  app.use('/api', apiLimiter);
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      status: 'ok',
+      service: 'moplasc',
+      realtime: true,
+      serverTime: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/devices/register', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const { uid } = getIdentity(req);
+      const { deviceId, deviceName, platform, appVersion, pushToken } = req.body ?? {};
+      const resolvedDeviceId =
+        typeof deviceId === 'string' && deviceId.trim()
+          ? deviceId.trim()
+          : req.deviceContext?.deviceId || '';
+      if (!resolvedDeviceId) {
+        return res.status(400).json({ error: 'Device ID is required.' });
+      }
+      const resolvedPlatform = normalizePlatform(platform ?? req.deviceContext?.platform);
+      const result = await registerOrTouchDeviceSession(uid, {
+        deviceId: resolvedDeviceId,
+        deviceName:
+          typeof deviceName === 'string' && deviceName.trim()
+            ? deviceName.trim()
+            : `${resolvedPlatform.toUpperCase()} Device`,
+        platform: resolvedPlatform,
+        appVersion: typeof appVersion === 'string' ? appVersion : '1.0.0',
+        pushToken: typeof pushToken === 'string' ? pushToken.slice(0, 512) : undefined,
+        authTimeSec: req.user?.auth_time,
+      });
+      if (result.revoked) {
+        return res.status(401).json({
+          error: 'This device session was revoked. Please sign in again.',
+          code: 'DEVICE_REVOKED',
+        });
+      }
+      res.json({ device: result.session });
+    } catch (error) {
+      handleError(res, error, 'Failed to register device session.');
+    }
+  });
+
+  app.get('/api/devices', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const { uid } = getIdentity(req);
+      const devices = await listDeviceSessions(uid);
+      res.json({ devices });
+    } catch (error) {
+      handleError(res, error, 'Failed to list connected devices.');
+    }
+  });
+
+  app.post('/api/devices/:deviceId/revoke', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const { uid } = getIdentity(req);
+      const rawParam = Array.isArray(req.params.deviceId)
+        ? req.params.deviceId[0]
+        : req.params.deviceId;
+      const targetDeviceId = typeof rawParam === 'string' ? decodeURIComponent(rawParam).trim() : '';
+      if (!targetDeviceId) {
+        return res.status(400).json({ error: 'Invalid device ID.' });
+      }
+      const updated = await revokeDeviceSession(uid, targetDeviceId);
+      if (!updated) {
+        return res.status(404).json({ error: 'Device session not found.' });
+      }
+      syncHub.disconnectRevokedDevice(uid, targetDeviceId);
+      res.json({ revoked: true, deviceId: targetDeviceId });
+    } catch (error) {
+      handleError(res, error, 'Failed to revoke device session.');
+    }
+  });
+
+  app.get('/api/sync/status', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const { uid, email, name, householdId } = getIdentity(req);
+      const ctx = await getOrCreateUserAndWorkspace(uid, email, name, householdId);
+      const status = await getHouseholdSyncStatus(ctx.householdId);
+      res.json(status);
+    } catch (error) {
+      handleError(res, error, 'Failed to fetch sync status.');
+    }
+  });
+
+  app.get('/api/audit-logs', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const { uid, email, name, householdId } = getIdentity(req);
+      const ctx = await getOrCreateUserAndWorkspace(uid, email, name, householdId);
+      const logs = await listAuditLogs(ctx.householdId, uid, 50);
+      res.json({ logs });
+    } catch (error) {
+      handleError(res, error, 'Failed to fetch financial audit logs.');
+    }
+  });
 
 app.get('/api/workspace', requireAuth, async (req: AuthRequest, res: Response) => {
   try {
@@ -249,6 +477,7 @@ app.patch('/api/household', requireAuth, async (req: AuthRequest, res: Response)
         ? { monthlyIncomeTarget: Math.max(0, monthlyIncomeTarget) }
         : {}),
     });
+    await emitSync(req, updated?.id, 'household:updated', 'household', updated?.id);
     res.json(updated);
   } catch (error) {
     handleError(res, error, 'Failed to update household settings.');
@@ -276,6 +505,7 @@ app.post('/api/household/members', requireAuth, async (req: AuthRequest, res: Re
       role: safeRole,
       monthlyAllowance: Math.max(0, Number(monthlyAllowance) || 0),
     });
+    await emitSync(req, created?.householdId, 'member:invited', 'member', created?.id);
     res.status(201).json(created);
   } catch (error) {
     handleError(res, error, 'Failed to invite household member.');
@@ -298,6 +528,7 @@ app.patch('/api/household/members/:id', requireAuth, async (req: AuthRequest, re
         ? { monthlyAllowance: Math.max(0, Number(monthlyAllowance) || 0) }
         : {}),
     });
+    await emitSync(req, updated?.householdId, 'member:updated', 'member', updated?.id);
     res.json(updated);
   } catch (error) {
     handleError(res, error, 'Failed to update household member.');
@@ -312,6 +543,7 @@ app.delete('/api/household/members/:id', requireAuth, async (req: AuthRequest, r
       return res.status(400).json({ error: 'Invalid member ID.' });
     }
     const result = await deleteHouseholdMember(uid, email, householdId, memberId);
+    await emitSync(req, householdId, 'member:deleted', 'member', memberId);
     res.json(result);
   } catch (error) {
     handleError(res, error, 'Failed to remove household member.');
@@ -341,6 +573,7 @@ app.post('/api/contributions', requireAuth, async (req: AuthRequest, res: Respon
           : new Date().toISOString().slice(0, 10),
       note: typeof note === 'string' ? note.slice(0, 300) : undefined,
     });
+    await emitSync(req, created?.householdId, 'contribution:created', 'contribution', created?.id);
     res.status(201).json(created);
   } catch (error) {
     handleError(res, error, 'Failed to record contribution.');
@@ -366,17 +599,46 @@ app.post('/api/accounts', requireAuth, async (req: AuthRequest, res: Response) =
     ];
     const safeType = allowedTypes.includes(type) ? type : 'checking';
 
-    const created = await createAccount(uid, email, householdId, {
-      name: name.slice(0, 80),
-      institution: institution.trim().slice(0, 80) || 'Personal Bank',
-      type: safeType,
-      mask: typeof mask === 'string' ? mask.replace(/\D/g, '') : '0000',
-      balance: Number.isFinite(Number(balance)) ? Number(balance) : 0,
-      currency: typeof currency === 'string' ? currency.slice(0, 6) : 'RWF',
-      isShared: typeof isShared === 'boolean' ? isShared : false,
-      encryptedNotes: typeof encryptedNotes === 'string' ? encryptedNotes : null,
-    });
-    res.status(201).json(created);
+    const idemKey = extractIdempotencyKey(req);
+    const scopedIdem = idemKey
+      ? buildScopedIdempotencyKey(uid, householdId, 'POST:/api/accounts', idemKey)
+      : null;
+
+    const { status: httpStatus, body: resultBody, replayed } = await runIdempotent(
+      scopedIdem,
+      async () => {
+        const created = await createAccount(
+          uid,
+          email,
+          householdId,
+          {
+            name: name.slice(0, 80),
+            institution: institution.trim().slice(0, 80) || 'Personal Bank',
+            type: safeType,
+            mask: typeof mask === 'string' ? mask.replace(/\D/g, '') : '0000',
+            balance: Number.isFinite(Number(balance)) ? Number(balance) : 0,
+            currency: typeof currency === 'string' ? currency.slice(0, 6) : 'RWF',
+            isShared: typeof isShared === 'boolean' ? isShared : false,
+            encryptedNotes: typeof encryptedNotes === 'string' ? encryptedNotes : null,
+          },
+          getAuditContext(req)
+        );
+        return { status: 201, body: created };
+      }
+    );
+
+    if (replayed) {
+      res.setHeader('X-Idempotent-Replay', 'true');
+    } else {
+      await emitSync(
+        req,
+        (resultBody as { householdId?: number }).householdId,
+        'account:created',
+        'account',
+        (resultBody as { id?: number }).id
+      );
+    }
+    res.status(httpStatus).json(resultBody);
   } catch (error) {
     handleError(res, error, 'Failed to create financial account.');
   }
@@ -389,18 +651,28 @@ app.patch('/api/accounts/:id', requireAuth, async (req: AuthRequest, res: Respon
     if (!accountId) {
       return res.status(400).json({ error: 'Invalid account ID.' });
     }
-    const { name, institution, balance, isShared, encryptedNotes } = req.body ?? {};
-    const updated = await updateAccount(uid, email, householdId, accountId, {
-      ...(typeof name === 'string' && name.trim() ? { name: name.slice(0, 80) } : {}),
-      ...(typeof institution === 'string' && institution.trim()
-        ? { institution: institution.slice(0, 80) }
-        : {}),
-      ...(balance !== undefined && Number.isFinite(Number(balance))
-        ? { balance: Number(balance) }
-        : {}),
-      ...(typeof isShared === 'boolean' ? { isShared } : {}),
-      ...(encryptedNotes !== undefined ? { encryptedNotes } : {}),
-    });
+    const { name, institution, balance, isShared, encryptedNotes, expectedVersion } = req.body ?? {};
+    const parsedExpectedVersion = parsePositiveInt(expectedVersion) ?? undefined;
+    const updated = await updateAccount(
+      uid,
+      email,
+      householdId,
+      accountId,
+      {
+        ...(typeof name === 'string' && name.trim() ? { name: name.slice(0, 80) } : {}),
+        ...(typeof institution === 'string' && institution.trim()
+          ? { institution: institution.slice(0, 80) }
+          : {}),
+        ...(balance !== undefined && Number.isFinite(Number(balance))
+          ? { balance: Number(balance) }
+          : {}),
+        ...(typeof isShared === 'boolean' ? { isShared } : {}),
+        ...(encryptedNotes !== undefined ? { encryptedNotes } : {}),
+        ...(parsedExpectedVersion !== undefined ? { expectedVersion: parsedExpectedVersion } : {}),
+      },
+      getAuditContext(req)
+    );
+    await emitSync(req, updated?.householdId, 'account:updated', 'account', updated?.id);
     res.json(updated);
   } catch (error) {
     handleError(res, error, 'Failed to update account.');
@@ -414,7 +686,8 @@ app.delete('/api/accounts/:id', requireAuth, async (req: AuthRequest, res: Respo
     if (!accountId) {
       return res.status(400).json({ error: 'Invalid account ID.' });
     }
-    const result = await deleteAccount(uid, email, householdId, accountId);
+    const result = await deleteAccount(uid, email, householdId, accountId, getAuditContext(req));
+    await emitSync(req, householdId, 'account:deleted', 'account', accountId);
     res.json(result);
   } catch (error) {
     handleError(res, error, 'Failed to delete account.');
@@ -435,6 +708,7 @@ app.post('/api/categories', requireAuth, async (req: AuthRequest, res: Response)
       monthlyLimit: Math.max(0, Number(monthlyLimit) || 0),
       scope: scope === 'shared' ? 'shared' : 'personal',
     });
+    await emitSync(req, created?.householdId, 'category:created', 'category', created?.id);
     res.status(201).json(created);
   } catch (error) {
     handleError(res, error, 'Failed to create budget category.');
@@ -457,6 +731,7 @@ app.patch('/api/categories/:id', requireAuth, async (req: AuthRequest, res: Resp
         : {}),
       ...(scope === 'personal' || scope === 'shared' ? { scope } : {}),
     });
+    await emitSync(req, updated?.householdId, 'category:updated', 'category', updated?.id);
     res.json(updated);
   } catch (error) {
     handleError(res, error, 'Failed to update category.');
@@ -471,6 +746,7 @@ app.delete('/api/categories/:id', requireAuth, async (req: AuthRequest, res: Res
       return res.status(400).json({ error: 'Invalid category ID.' });
     }
     const result = await deleteCategory(uid, email, householdId, categoryId);
+    await emitSync(req, householdId, 'category:deleted', 'category', categoryId);
     res.json(result);
   } catch (error) {
     handleError(res, error, 'Failed to delete category.');
@@ -518,31 +794,60 @@ app.post('/api/transactions', requireAuth, async (req: AuthRequest, res: Respons
         ? date
         : new Date().toISOString().slice(0, 10);
 
-    const created = await createTransaction(uid, email, householdId, {
-      accountId: numAccountId,
-      toAccountId: safeType === 'transfer' && numToAccountId ? numToAccountId : null,
-      categoryId: parsePositiveInt(categoryId),
-      type: safeType,
-      amount: numAmount,
-      merchant: merchant.slice(0, 100),
-      date: safeDate,
-      status: status === 'pending' ? 'pending' : 'cleared',
-      scope: scope === 'shared' ? 'shared' : 'personal',
-      isRecurring: Boolean(isRecurring),
-      recurrenceInterval: typeof recurrenceInterval === 'string' ? recurrenceInterval : null,
-      notes: typeof notes === 'string' ? notes.slice(0, 1000) : null,
-      isSummarized: Boolean(isSummarized) && safeType === 'expense',
-      summaryStartDate:
-        typeof summaryStartDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(summaryStartDate)
-          ? summaryStartDate
-          : null,
-      summaryEndDate:
-        typeof summaryEndDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(summaryEndDate)
-          ? summaryEndDate
-          : null,
-      deductFromSummaryId: parsePositiveInt(deductFromSummaryId),
-    });
-    res.status(201).json(created);
+    const idemKey = extractIdempotencyKey(req);
+    const scopedIdem = idemKey
+      ? buildScopedIdempotencyKey(uid, householdId, 'POST:/api/transactions', idemKey)
+      : null;
+
+    const { status: httpStatus, body: resultBody, replayed } = await runIdempotent(
+      scopedIdem,
+      async () => {
+        const created = await createTransaction(
+          uid,
+          email,
+          householdId,
+          {
+            accountId: numAccountId,
+            toAccountId: safeType === 'transfer' && numToAccountId ? numToAccountId : null,
+            categoryId: parsePositiveInt(categoryId),
+            type: safeType,
+            amount: numAmount,
+            merchant: merchant.slice(0, 100),
+            date: safeDate,
+            status: status === 'pending' ? 'pending' : 'cleared',
+            scope: scope === 'shared' ? 'shared' : 'personal',
+            isRecurring: Boolean(isRecurring),
+            recurrenceInterval: typeof recurrenceInterval === 'string' ? recurrenceInterval : null,
+            notes: typeof notes === 'string' ? notes.slice(0, 1000) : null,
+            isSummarized: Boolean(isSummarized) && safeType === 'expense',
+            summaryStartDate:
+              typeof summaryStartDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(summaryStartDate)
+                ? summaryStartDate
+                : null,
+            summaryEndDate:
+              typeof summaryEndDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(summaryEndDate)
+                ? summaryEndDate
+                : null,
+            deductFromSummaryId: parsePositiveInt(deductFromSummaryId),
+          },
+          getAuditContext(req)
+        );
+        return { status: 201, body: created };
+      }
+    );
+
+    if (replayed) {
+      res.setHeader('X-Idempotent-Replay', 'true');
+    } else {
+      await emitSync(
+        req,
+        (resultBody as { householdId?: number }).householdId,
+        'transaction:created',
+        'transaction',
+        (resultBody as { id?: number }).id
+      );
+    }
+    res.status(httpStatus).json(resultBody);
   } catch (error) {
     handleError(res, error, 'Failed to record transaction.');
   }
@@ -586,13 +891,38 @@ app.post('/api/transactions/batch', requireAuth, async (req: AuthRequest, res: R
         deductFromSummaryId: parsePositiveInt(raw.deductFromSummaryId),
       });
     }
-    const result = await createTransactionBatch(uid, email, householdId, sanitized, {
-      markDailyCheckinDate:
-        typeof markDailyCheckinDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(markDailyCheckinDate)
-          ? markDailyCheckinDate
-          : undefined,
-    });
-    res.status(201).json(result);
+    const idemKey = extractIdempotencyKey(req);
+    const scopedIdem = idemKey
+      ? buildScopedIdempotencyKey(uid, householdId, 'POST:/api/transactions/batch', idemKey)
+      : null;
+
+    const { status: httpStatus, body: resultBody, replayed } = await runIdempotent(
+      scopedIdem,
+      async () => {
+        const result = await createTransactionBatch(
+          uid,
+          email,
+          householdId,
+          sanitized,
+          {
+            markDailyCheckinDate:
+              typeof markDailyCheckinDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(markDailyCheckinDate)
+                ? markDailyCheckinDate
+                : undefined,
+          },
+          getAuditContext(req)
+        );
+        return { status: 201, body: result };
+      }
+    );
+    if (replayed) {
+      res.setHeader('X-Idempotent-Replay', 'true');
+    } else {
+      const firstTx = (resultBody as { transactions?: Array<{ householdId?: number; id?: number }> })
+        ?.transactions?.[0];
+      await emitSync(req, firstTx?.householdId, 'transaction:batch', 'transaction', firstTx?.id);
+    }
+    res.status(httpStatus).json(resultBody);
   } catch (error) {
     handleError(res, error, 'Failed to record batch transactions.');
   }
@@ -714,6 +1044,7 @@ app.post('/api/reconciliation/verify-account', requireAuth, async (req: AuthRequ
       merchant: typeof merchant === 'string' ? merchant.slice(0, 100) : undefined,
       notes: typeof notes === 'string' ? notes.slice(0, 500) : null,
     });
+    await emitSync(req, result?.account?.householdId, 'account:reconciled', 'account', result?.account?.id);
     res.status(201).json(result);
   } catch (error) {
     handleError(res, error, 'Failed to verify account balance.');
@@ -749,6 +1080,7 @@ app.post('/api/reconciliation/complete', requireAuth, async (req: AuthRequest, r
       differenceTotal: Number(differenceTotal) || 0,
       notes: typeof notes === 'string' ? notes.slice(0, 500) : null,
     });
+    await emitSync(req, result?.householdId, 'reconciliation:completed', 'reconciliation', result?.id);
     res.status(201).json(result);
   } catch (error) {
     handleError(res, error, 'Failed to save weekly review.');
@@ -775,6 +1107,7 @@ app.patch('/api/transactions/:id', requireAuth, async (req: AuthRequest, res: Re
       isRecurring,
       recurrenceInterval,
       notes,
+      expectedVersion,
     } = req.body ?? {};
 
     const numAccountId = parsePositiveInt(accountId);
@@ -794,21 +1127,31 @@ app.patch('/api/transactions/:id', requireAuth, async (req: AuthRequest, res: Re
       typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)
         ? date
         : new Date().toISOString().slice(0, 10);
+    const parsedExpectedVersion = parsePositiveInt(expectedVersion) ?? undefined;
 
-    const updated = await updateTransaction(uid, email, householdId, txId, {
-      accountId: numAccountId,
-      toAccountId: safeType === 'transfer' && numToAccountId ? numToAccountId : null,
-      categoryId: parsePositiveInt(categoryId),
-      type: safeType,
-      amount: numAmount,
-      merchant: merchant.slice(0, 100),
-      date: safeDate,
-      status: status === 'pending' ? 'pending' : 'cleared',
-      scope: scope === 'shared' ? 'shared' : 'personal',
-      isRecurring: Boolean(isRecurring),
-      recurrenceInterval: typeof recurrenceInterval === 'string' ? recurrenceInterval : null,
-      notes: typeof notes === 'string' ? notes.slice(0, 1000) : null,
-    });
+    const updated = await updateTransaction(
+      uid,
+      email,
+      householdId,
+      txId,
+      {
+        accountId: numAccountId,
+        toAccountId: safeType === 'transfer' && numToAccountId ? numToAccountId : null,
+        categoryId: parsePositiveInt(categoryId),
+        type: safeType,
+        amount: numAmount,
+        merchant: merchant.slice(0, 100),
+        date: safeDate,
+        status: status === 'pending' ? 'pending' : 'cleared',
+        scope: scope === 'shared' ? 'shared' : 'personal',
+        isRecurring: Boolean(isRecurring),
+        recurrenceInterval: typeof recurrenceInterval === 'string' ? recurrenceInterval : null,
+        notes: typeof notes === 'string' ? notes.slice(0, 1000) : null,
+        ...(parsedExpectedVersion !== undefined ? { expectedVersion: parsedExpectedVersion } : {}),
+      },
+      getAuditContext(req)
+    );
+    await emitSync(req, updated?.householdId, 'transaction:updated', 'transaction', updated?.id);
     res.json(updated);
   } catch (error) {
     handleError(res, error, 'Failed to update transaction.');
@@ -823,6 +1166,7 @@ app.post('/api/transactions/:id/clear', requireAuth, async (req: AuthRequest, re
       return res.status(400).json({ error: 'Invalid transaction ID.' });
     }
     const updated = await clearPendingTransaction(uid, email, householdId, txId);
+    await emitSync(req, updated?.householdId, 'transaction:cleared', 'transaction', updated?.id);
     res.json(updated);
   } catch (error) {
     handleError(res, error, 'Failed to mark transaction as cleared.');
@@ -836,7 +1180,17 @@ app.delete('/api/transactions/:id', requireAuth, async (req: AuthRequest, res: R
     if (!txId) {
       return res.status(400).json({ error: 'Invalid transaction ID.' });
     }
-    const result = await deleteTransaction(uid, email, householdId, txId);
+    const parsedExpectedVersion =
+      parsePositiveInt(req.query.expectedVersion ?? req.body?.expectedVersion) ?? undefined;
+    const result = await deleteTransaction(
+      uid,
+      email,
+      householdId,
+      txId,
+      parsedExpectedVersion !== undefined ? { expectedVersion: parsedExpectedVersion } : undefined,
+      getAuditContext(req)
+    );
+    await emitSync(req, householdId, 'transaction:deleted', 'transaction', txId);
     res.json(result);
   } catch (error) {
     handleError(res, error, 'Failed to delete transaction.');
@@ -851,19 +1205,49 @@ app.post('/api/goals', requireAuth, async (req: AuthRequest, res: Response) => {
     if (typeof title !== 'string' || !title.trim() || !(Number(targetAmount) > 0)) {
       return res.status(400).json({ error: 'Goal title and positive target amount required.' });
     }
-    const created = await createGoal(uid, email, householdId, {
-      title: title.slice(0, 80),
-      targetAmount: Number(targetAmount),
-      currentAmount: Math.max(0, Number(currentAmount) || 0),
-      targetDate:
-        typeof targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(targetDate)
-          ? targetDate
-          : new Date(Date.now() + 180 * 86400000).toISOString().slice(0, 10),
-      priority: ['high', 'medium', 'low'].includes(priority) ? priority : 'medium',
-      scope: scope === 'shared' ? 'shared' : 'personal',
-      linkedAccountId: parsePositiveInt(linkedAccountId),
-    });
-    res.status(201).json(created);
+
+    const idemKey = extractIdempotencyKey(req);
+    const scopedIdem = idemKey
+      ? buildScopedIdempotencyKey(uid, householdId, 'POST:/api/goals', idemKey)
+      : null;
+
+    const { status: httpStatus, body: resultBody, replayed } = await runIdempotent(
+      scopedIdem,
+      async () => {
+        const created = await createGoal(
+          uid,
+          email,
+          householdId,
+          {
+            title: title.slice(0, 80),
+            targetAmount: Number(targetAmount),
+            currentAmount: Math.max(0, Number(currentAmount) || 0),
+            targetDate:
+              typeof targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(targetDate)
+                ? targetDate
+                : new Date(Date.now() + 180 * 86400000).toISOString().slice(0, 10),
+            priority: ['high', 'medium', 'low'].includes(priority) ? priority : 'medium',
+            scope: scope === 'shared' ? 'shared' : 'personal',
+            linkedAccountId: parsePositiveInt(linkedAccountId),
+          },
+          getAuditContext(req)
+        );
+        return { status: 201, body: created };
+      }
+    );
+
+    if (replayed) {
+      res.setHeader('X-Idempotent-Replay', 'true');
+    } else {
+      await emitSync(
+        req,
+        (resultBody as { householdId?: number }).householdId,
+        'goal:created',
+        'goal',
+        (resultBody as { id?: number }).id
+      );
+    }
+    res.status(httpStatus).json(resultBody);
   } catch (error) {
     handleError(res, error, 'Failed to create savings goal.');
   }
@@ -877,8 +1261,37 @@ app.post('/api/goals/:id/contribute', requireAuth, async (req: AuthRequest, res:
     if (!goalId || !Number.isFinite(amount) || amount === 0) {
       return res.status(400).json({ error: 'Valid goal ID and non-zero amount required.' });
     }
-    const updated = await contributeToGoal(uid, email, householdId, goalId, amount);
-    res.json(updated);
+    const idemKey = extractIdempotencyKey(req);
+    const scopedIdem = idemKey
+      ? buildScopedIdempotencyKey(uid, householdId, `POST:/api/goals/${goalId}/contribute`, idemKey)
+      : null;
+
+    const { status: httpStatus, body: resultBody, replayed } = await runIdempotent(
+      scopedIdem,
+      async () => {
+        const updated = await contributeToGoal(
+          uid,
+          email,
+          householdId,
+          goalId,
+          amount,
+          getAuditContext(req)
+        );
+        return { status: 200, body: updated };
+      }
+    );
+    if (replayed) {
+      res.setHeader('X-Idempotent-Replay', 'true');
+    } else {
+      await emitSync(
+        req,
+        (resultBody as { householdId?: number }).householdId,
+        'goal:updated',
+        'goal',
+        goalId
+      );
+    }
+    res.status(httpStatus).json(resultBody);
   } catch (error) {
     handleError(res, error, 'Failed to update savings goal.');
   }
@@ -892,6 +1305,7 @@ app.delete('/api/goals/:id', requireAuth, async (req: AuthRequest, res: Response
       return res.status(400).json({ error: 'Invalid goal ID.' });
     }
     const result = await deleteGoal(uid, email, householdId, goalId);
+    await emitSync(req, householdId, 'goal:deleted', 'goal', goalId);
     res.json(result);
   } catch (error) {
     handleError(res, error, 'Failed to delete savings goal.');
@@ -937,6 +1351,7 @@ app.post('/api/bills', requireAuth, async (req: AuthRequest, res: Response) => {
       autopay: Boolean(autopay),
       scope: scope === 'shared' ? 'shared' : 'personal',
     });
+    await emitSync(req, created?.householdId, 'bill:created', 'bill', created?.id);
     res.status(201).json(created);
   } catch (error) {
     handleError(res, error, 'Failed to create recurring bill.');
@@ -988,6 +1403,7 @@ app.patch('/api/bills/:id', requireAuth, async (req: AuthRequest, res: Response)
       ...(typeof autopay === 'boolean' ? { autopay } : {}),
       ...(scope === 'personal' || scope === 'shared' ? { scope } : {}),
     });
+    await emitSync(req, updated?.householdId, 'bill:updated', 'bill', updated?.id);
     res.json(updated);
   } catch (error) {
     handleError(res, error, 'Failed to update recurring bill or subscription.');
@@ -1006,6 +1422,7 @@ app.post('/api/bills/:id/toggle-paid', requireAuth, async (req: AuthRequest, res
       return res.status(400).json({ error: 'Invalid bill ID.' });
     }
     const updated = await markBillPaid(uid, email, householdId, billId, monthKey);
+    await emitSync(req, updated?.householdId, 'bill:paid_toggled', 'bill', updated?.id);
     res.json(updated);
   } catch (error) {
     handleError(res, error, 'Failed to update bill payment status.');
@@ -1020,6 +1437,7 @@ app.delete('/api/bills/:id', requireAuth, async (req: AuthRequest, res: Response
       return res.status(400).json({ error: 'Invalid bill ID.' });
     }
     const result = await deleteBill(uid, email, householdId, billId);
+    await emitSync(req, householdId, 'bill:deleted', 'bill', billId);
     res.json(result);
   } catch (error) {
     handleError(res, error, 'Failed to delete bill.');
@@ -1047,6 +1465,7 @@ app.post('/api/contacts', requireAuth, async (req: AuthRequest, res: Response) =
       scope: scope === 'shared' ? 'shared' : 'personal',
       notes: typeof notes === 'string' ? notes.slice(0, 500) : null,
     });
+    await emitSync(req, created?.householdId, 'contact:created', 'contact', created?.id);
     res.status(201).json(created);
   } catch (error) {
     handleError(res, error, 'Failed to create contact.');
@@ -1153,6 +1572,7 @@ app.post('/api/debts', requireAuth, async (req: AuthRequest, res: Response) => {
       scope: scope === 'shared' ? 'shared' : 'personal',
       notes: typeof notes === 'string' ? notes.slice(0, 1000) : null,
     });
+    await emitSync(req, created?.householdId, 'debt:created', 'debt', created?.id);
     res.status(201).json(created);
   } catch (error) {
     handleError(res, error, 'Failed to create debt agreement.');
@@ -1213,6 +1633,7 @@ app.patch('/api/debts/:id', requireAuth, async (req: AuthRequest, res: Response)
       ...(notes !== undefined ? { notes: typeof notes === 'string' ? notes.slice(0, 1000) : null } : {}),
       ...(typeof status === 'string' ? { status } : {}),
     });
+    await emitSync(req, updated?.householdId, 'debt:updated', 'debt', updated?.id);
     res.json(updated);
   } catch (error) {
     handleError(res, error, 'Failed to update debt agreement.');
@@ -1227,6 +1648,7 @@ app.delete('/api/debts/:id', requireAuth, async (req: AuthRequest, res: Response
       return res.status(400).json({ error: 'Invalid debt ID.' });
     }
     const result = await deleteDebt(uid, email, householdId, debtId);
+    await emitSync(req, householdId, 'debt:deleted', 'debt', debtId);
     res.json(result);
   } catch (error) {
     handleError(res, error, 'Failed to delete debt record.');
@@ -1243,19 +1665,48 @@ app.post('/api/debts/:id/payments', requireAuth, async (req: AuthRequest, res: R
     if (!debtId || !Number.isFinite(numAmount) || numAmount <= 0) {
       return res.status(400).json({ error: 'Valid debt ID and positive repayment amount required.' });
     }
-    const created = await recordDebtPayment(uid, email, householdId, debtId, {
-      amount: numAmount,
-      paymentDate:
-        typeof paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(paymentDate)
-          ? paymentDate
-          : new Date().toISOString().slice(0, 10),
-      method: typeof method === 'string' ? method.slice(0, 30) : 'bank_transfer',
-      installmentId: parsePositiveInt(installmentId),
-      accountId: parsePositiveInt(accountId),
-      notes: typeof notes === 'string' ? notes.slice(0, 500) : null,
-      recordLedgerTransaction: recordLedgerTransaction !== false,
-    });
-    res.status(201).json(created);
+    const idemKey = extractIdempotencyKey(req);
+    const scopedIdem = idemKey
+      ? buildScopedIdempotencyKey(uid, householdId, `POST:/api/debts/${debtId}/payments`, idemKey)
+      : null;
+
+    const { status: httpStatus, body: resultBody, replayed } = await runIdempotent(
+      scopedIdem,
+      async () => {
+        const created = await recordDebtPayment(
+          uid,
+          email,
+          householdId,
+          debtId,
+          {
+            amount: numAmount,
+            paymentDate:
+              typeof paymentDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(paymentDate)
+                ? paymentDate
+                : new Date().toISOString().slice(0, 10),
+            method: typeof method === 'string' ? method.slice(0, 30) : 'bank_transfer',
+            installmentId: parsePositiveInt(installmentId),
+            accountId: parsePositiveInt(accountId),
+            notes: typeof notes === 'string' ? notes.slice(0, 500) : null,
+            recordLedgerTransaction: recordLedgerTransaction !== false,
+          },
+          getAuditContext(req)
+        );
+        return { status: 201, body: created };
+      }
+    );
+    if (replayed) {
+      res.setHeader('X-Idempotent-Replay', 'true');
+    } else {
+      await emitSync(
+        req,
+        (resultBody as { householdId?: number }).householdId,
+        'debt_payment:created',
+        'debt',
+        debtId
+      );
+    }
+    res.status(httpStatus).json(resultBody);
   } catch (error) {
     handleError(res, error, 'Failed to record debt repayment.');
   }
@@ -1270,6 +1721,7 @@ app.delete('/api/debts/:id/payments/:paymentId', requireAuth, async (req: AuthRe
       return res.status(400).json({ error: 'Invalid debt or payment ID.' });
     }
     const result = await deleteDebtPayment(uid, email, householdId, debtId, paymentId);
+    await emitSync(req, householdId, 'debt_payment:deleted', 'debt', debtId);
     res.json(result);
   } catch (error) {
     handleError(res, error, 'Failed to delete debt repayment.');
@@ -1277,7 +1729,7 @@ app.delete('/api/debts/:id/payments/:paymentId', requireAuth, async (req: AuthRe
 });
 
 // AI Repayment Message Drafts (WhatsApp, SMS, Email — Approval Required)
-app.post('/api/debts/:id/repayment-drafts', requireAuth, async (req: AuthRequest, res: Response) => {
+app.post('/api/debts/:id/repayment-drafts', requireAuth, aiLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
     const debtId = parsePositiveInt(req.params.id);
@@ -1391,20 +1843,42 @@ app.post('/api/reservations', requireAuth, async (req: AuthRequest, res: Respons
       return res.status(400).json({ error: 'Account, title, and positive reservation amount required.' });
     }
     const allowedPurpose = ['rent', 'fees', 'repayment', 'goal', 'taxes', 'other'];
-    const created = await createReservation(uid, email, householdId, {
-      accountId: numAccId,
-      title: title.slice(0, 100),
-      purpose: allowedPurpose.includes(purpose) ? purpose : 'other',
-      amount: numAmt,
-      dueDate:
-        typeof dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dueDate) ? dueDate : null,
-      linkedDebtId: parsePositiveInt(linkedDebtId),
-      linkedGoalId: parsePositiveInt(linkedGoalId),
-      linkedBillId: parsePositiveInt(linkedBillId),
-      scope: scope === 'shared' ? 'shared' : 'personal',
-      notes: typeof notes === 'string' ? notes.slice(0, 500) : null,
-    });
-    res.status(201).json(created);
+    const idemKey = extractIdempotencyKey(req);
+    const scopedIdem = idemKey
+      ? buildScopedIdempotencyKey(uid, householdId, 'POST:/api/reservations', idemKey)
+      : null;
+
+    const { status: httpStatus, body: resultBody, replayed } = await runIdempotent(
+      scopedIdem,
+      async () => {
+        const created = await createReservation(uid, email, householdId, {
+          accountId: numAccId,
+          title: title.slice(0, 100),
+          purpose: allowedPurpose.includes(purpose) ? purpose : 'other',
+          amount: numAmt,
+          dueDate:
+            typeof dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dueDate) ? dueDate : null,
+          linkedDebtId: parsePositiveInt(linkedDebtId),
+          linkedGoalId: parsePositiveInt(linkedGoalId),
+          linkedBillId: parsePositiveInt(linkedBillId),
+          scope: scope === 'shared' ? 'shared' : 'personal',
+          notes: typeof notes === 'string' ? notes.slice(0, 500) : null,
+        });
+        return { status: 201, body: created };
+      }
+    );
+    if (replayed) {
+      res.setHeader('X-Idempotent-Replay', 'true');
+    } else {
+      await emitSync(
+        req,
+        (resultBody as { householdId?: number }).householdId,
+        'reservation:created',
+        'reservation',
+        (resultBody as { id?: number }).id
+      );
+    }
+    res.status(httpStatus).json(resultBody);
   } catch (error) {
     handleError(res, error, 'Failed to create money reservation.');
   }
@@ -1436,6 +1910,7 @@ app.patch('/api/reservations/:id', requireAuth, async (req: AuthRequest, res: Re
       ...(notes !== undefined ? { notes: typeof notes === 'string' ? notes.slice(0, 500) : null } : {}),
       recordPaymentTransaction: Boolean(recordPaymentTransaction),
     });
+    await emitSync(req, updated?.householdId, 'reservation:updated', 'reservation', updated?.id);
     res.json(updated);
   } catch (error) {
     handleError(res, error, 'Failed to update reservation.');
@@ -1450,6 +1925,7 @@ app.delete('/api/reservations/:id', requireAuth, async (req: AuthRequest, res: R
       return res.status(400).json({ error: 'Invalid reservation ID.' });
     }
     const result = await deleteReservation(uid, email, householdId, resId);
+    await emitSync(req, householdId, 'reservation:deleted', 'reservation', resId);
     res.json(result);
   } catch (error) {
     handleError(res, error, 'Failed to delete reservation.');
@@ -1569,7 +2045,7 @@ app.post('/api/notifications/read-all', requireAuth, async (req: AuthRequest, re
 });
 
 // Imports & Document Storage
-app.post('/api/imports/parse-pdf', requireAuth, async (req: AuthRequest, res: Response) => {
+app.post('/api/imports/parse-pdf', requireAuth, aiLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const { base64Pdf, fileName } = req.body ?? {};
     if (typeof base64Pdf !== 'string' || !base64Pdf) {
@@ -1739,7 +2215,7 @@ app.delete('/api/documents/:id', requireAuth, async (req: AuthRequest, res: Resp
 });
 
 // AI Financial Assistant & Action Drafts
-app.post('/api/assistant/chat', requireAuth, async (req: AuthRequest, res: Response) => {
+app.post('/api/assistant/chat', requireAuth, aiLimiter, async (req: AuthRequest, res: Response) => {
   try {
     const { uid, email, householdId } = getIdentity(req);
     const { message, language, currency } = req.body ?? {};
@@ -1774,6 +2250,7 @@ app.post('/api/assistant/drafts/:id/confirm', requireAuth, async (req: AuthReque
       return res.status(400).json({ error: 'Invalid draft ID.' });
     }
     const resolved = await confirmAiDraft(uid, email, householdId, draftId);
+    await emitSync(req, householdId, 'assistant_draft:confirmed', 'draft', draftId);
     res.json(resolved);
   } catch (error) {
     handleError(res, error, 'Failed to confirm action draft.');
@@ -1808,7 +2285,7 @@ app.use('/api', (_req: Request, res: Response) => {
   res.status(404).json({ error: 'API endpoint not found.' });
 });
 
-async function startServer() {
+if (options?.attachFrontend !== false) {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1823,10 +2300,30 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
+}
 
-  app.listen(PORT, '0.0.0.0', () => {
+  return { app, httpServer, syncHub };
+}
+
+async function startServer() {
+  const { httpServer } = await createMoPlaScApp({ attachFrontend: true });
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`MoPlaSc server listening on port ${PORT}`);
   });
 }
 
-startServer();
+const isDirectExecution =
+  process.env.MOPLASC_NO_AUTOSTART !== 'true' &&
+  Boolean(process.argv[1]) &&
+  (() => {
+    try {
+      return import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+    } catch {
+      return false;
+    }
+  })();
+
+if (isDirectExecution) {
+  startServer();
+}
+

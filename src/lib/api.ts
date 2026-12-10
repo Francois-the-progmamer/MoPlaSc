@@ -1,8 +1,47 @@
+import { Capacitor } from '@capacitor/core';
+import { getMobilePlatform, getOrCreateDeviceId } from './mobile';
+
+export const DEFAULT_PRODUCTION_API_URL =
+  'https://ais-pre-2msc4bjwmbwd7spp2dfo4h-840950640123.europe-west2.run.app';
+
+export function getApiBaseUrl(): string {
+  const configured =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
+      ? String(import.meta.env.VITE_API_BASE_URL).trim().replace(/\/+$/, '')
+      : '';
+
+  if (configured) {
+    return configured;
+  }
+
+  try {
+    if (Capacitor.isNativePlatform()) {
+      return DEFAULT_PRODUCTION_API_URL;
+    }
+  } catch {
+    // Non-Capacitor runtime fallback
+  }
+
+  return '';
+}
+
+export function resolveApiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) {
+    return path;
+  }
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return `${getApiBaseUrl()}${normalizedPath}`;
+}
+
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code?: string;
+  serverRecord?: unknown;
+  constructor(message: string, status: number, code?: string, serverRecord?: unknown) {
     super(message);
     this.status = status;
+    this.code = code;
+    this.serverRecord = serverRecord;
   }
 }
 
@@ -25,10 +64,18 @@ export async function apiRequest<T>(
       ? 65000
       : 30000);
 
+  const targetUrl = resolveApiUrl(path);
+  const deviceId = await getOrCreateDeviceId().catch(() => '');
+  const devicePlatform = getMobilePlatform();
+
   const execute = async (forceRefreshToken: boolean): Promise<Response> => {
     const token = await getToken(forceRefreshToken);
     const headers = new Headers(options.headers);
     headers.set('Authorization', `Bearer ${token}`);
+    if (deviceId) {
+      headers.set('X-Device-Id', deviceId);
+    }
+    headers.set('X-Device-Platform', devicePlatform);
     if (householdId) {
       headers.set('X-Household-Id', String(householdId));
     }
@@ -40,7 +87,7 @@ export async function apiRequest<T>(
     const timer = setTimeout(() => controller.abort(), effectiveTimeout);
 
     try {
-      return await fetch(path, {
+      return await fetch(targetUrl, {
         ...fetchOptions,
         headers,
         signal: options.signal ?? controller.signal,
@@ -59,30 +106,51 @@ export async function apiRequest<T>(
   };
 
   let res = await execute(false);
+  let peekedPayload: Record<string, unknown> | null = null;
   if (res.status === 401 && !options.signal?.aborted) {
     try {
-      res = await execute(true);
-    } catch (err) {
-      if (err instanceof ApiError) throw err;
+      const clonedText = await res.clone().text().catch(() => '');
+      if (clonedText) {
+        peekedPayload = JSON.parse(clonedText) as Record<string, unknown>;
+      }
+    } catch {
+      peekedPayload = null;
+    }
+
+    if (peekedPayload?.code !== 'DEVICE_REVOKED') {
+      try {
+        res = await execute(true);
+        peekedPayload = null;
+      } catch (err) {
+        if (err instanceof ApiError) throw err;
+      }
     }
   }
 
-  const rawText = await res.text().catch(() => '');
   let payload: Record<string, unknown> = {};
-  if (rawText) {
-    try {
-      payload = JSON.parse(rawText) as Record<string, unknown>;
-    } catch {
-      payload = {};
+  if (peekedPayload) {
+    payload = peekedPayload;
+  } else {
+    const rawText = await res.text().catch(() => '');
+    if (rawText) {
+      try {
+        payload = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        payload = {};
+      }
     }
   }
 
   if (!res.ok) {
+    const code = typeof payload.code === 'string' ? payload.code : undefined;
+    if (res.status === 401 && code === 'DEVICE_REVOKED' && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('moplasc:device-revoked'));
+    }
     const errMsg =
       typeof payload.error === 'string' && payload.error.trim()
         ? payload.error
         : `Request failed with status ${res.status}`;
-    throw new ApiError(errMsg, res.status);
+    throw new ApiError(errMsg, res.status, code, payload.serverRecord);
   }
 
   return payload as T;

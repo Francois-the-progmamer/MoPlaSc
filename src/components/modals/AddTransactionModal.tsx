@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Bookmark, Check, ChevronDown, ChevronUp, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { translateCategoryName } from '../../i18n';
+import { ApiError } from '../../lib/api';
 import { formatCurrency } from '../../lib/formatters';
 import {
   findMatchingSummarizedExpenses,
@@ -49,9 +50,11 @@ interface AddTransactionModalProps {
       isRecurring: boolean;
       notes: string;
       deductFromSummaryId?: number | null;
+      expectedVersion?: number;
     },
     editingId?: number
   ) => Promise<void>;
+  onVersionConflict?: () => Promise<void> | void;
   onSaveTemplate?: (payload: {
     name: string;
     type: 'expense' | 'income' | 'transfer';
@@ -87,6 +90,7 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
   initialTransaction = null,
   allTransactions = [],
   onSubmit,
+  onVersionConflict,
   onSaveTemplate,
   onUseTemplate,
   onDeleteTemplate,
@@ -341,6 +345,9 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
           isRecurring,
           notes,
           deductFromSummaryId: !isEditing ? deductSummaryId : null,
+          ...(isEditing && initialTransaction?.version !== undefined
+            ? { expectedVersion: initialTransaction.version }
+            : {}),
         },
         initialTransaction?.id
       );
@@ -373,7 +380,12 @@ export const AddTransactionModal: React.FC<AddTransactionModalProps> = ({
         onClose();
       }
     } catch (err: unknown) {
-      setLocalError(err instanceof Error ? err.message : dict.errors.generic);
+      if (err instanceof ApiError && err.status === 409 && err.code === 'VERSION_CONFLICT') {
+        setLocalError(dict.sync.conflictDetected);
+        void Promise.resolve(onVersionConflict?.()).catch(() => {});
+      } else {
+        setLocalError(err instanceof Error ? err.message : dict.errors.generic);
+      }
     } finally {
       setSaving(false);
     }

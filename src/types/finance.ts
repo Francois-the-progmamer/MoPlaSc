@@ -66,6 +66,7 @@ export interface Household {
   ownerUid: string;
   baseCurrency: string;
   monthlyIncomeTarget: string;
+  syncVersion?: number;
   createdAt: string;
 }
 
@@ -123,6 +124,7 @@ export interface Account {
   encryptedNotes: string | null;
   lastVerifiedAt: string | null;
   lastVerifiedBalance: string | null;
+  version?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -169,6 +171,8 @@ export interface Transaction {
   summaryOriginalAmount?: string | null;
   deductedFromSummaryId?: number | null;
   absorbedSummaryAmount?: string | null;
+  version?: number;
+  updatedAt?: string;
   createdAt: string;
 }
 
@@ -236,6 +240,8 @@ export interface SavingsGoal {
   targetDate: string;
   priority: 'high' | 'medium' | 'low';
   linkedAccountId: number | null;
+  version?: number;
+  updatedAt?: string;
   createdAt: string;
 }
 
@@ -328,6 +334,7 @@ export interface Debt {
   status: DebtStatus;
   linkedAccountId: number | null;
   notes: string | null;
+  version?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -510,6 +517,33 @@ export interface WorkspaceData {
   transactionTemplates: TransactionTemplate[];
   dailyCheckins: DailyCheckin[];
   weeklyReconciliations: WeeklyReconciliation[];
+  devices?: DeviceSession[];
+  auditLogs?: FinancialAuditLog[];
+}
+
+export interface DeviceSession {
+  id: number;
+  uid: string;
+  deviceId: string;
+  deviceName: string;
+  platform: 'web' | 'android' | 'ios';
+  appVersion: string;
+  lastSeenAt: string;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface FinancialAuditLog {
+  id: number;
+  householdId: number;
+  actorUid: string;
+  deviceId: string | null;
+  platform: 'web' | 'android' | 'ios';
+  entityType: string;
+  entityId: number | null;
+  action: string;
+  summary: string;
+  createdAt: string;
 }
 
 export type NavSection =

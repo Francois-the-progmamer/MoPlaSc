@@ -13,6 +13,7 @@ import {
   Phone,
   Plus,
   Send,
+  Share2,
   ShieldCheck,
   Trash2,
   Upload,
@@ -23,6 +24,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { apiRequest } from '../../lib/api';
 import { SUPPORTED_CURRENCIES, convertCurrency } from '../../lib/currency';
 import { formatCurrency, formatDateShort, toNumber } from '../../lib/formatters';
+import { isNativeApp, shareMessageNatively } from '../../lib/mobile';
 import {
   Contact,
   ContactRelationship,
@@ -1906,6 +1908,27 @@ export const DebtsContactsView: React.FC<DebtsContactsViewProps> = ({
                               >
                                 {copiedId === draft.id ? d.copied : d.copyBtn}
                               </button>
+                              {(isNativeApp() || typeof navigator.share === 'function') && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const shared = await shareMessageNatively({
+                                      title:
+                                        draft.subject ||
+                                        tr(d.defaultEmailSubject, { title: debt?.title || tc.appName }),
+                                      text: draft.messageBody,
+                                      dialogTitle: tc.appName,
+                                    });
+                                    if (shared) {
+                                      void onMarkDraftShared(draft.id).catch(() => {});
+                                    }
+                                  }}
+                                  className={`${secondaryBtnClassName} inline-flex items-center gap-1.5 text-xs py-1.5 px-3`}
+                                >
+                                  <Share2 className="w-3.5 h-3.5" />
+                                  <span>{dict.mobile.nativeShareBtn}</span>
+                                </button>
+                              )}
                               {shareHref && (
                                 <a
                                   href={shareHref}

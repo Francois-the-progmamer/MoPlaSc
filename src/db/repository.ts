@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, desc, eq, inArray, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   accounts,
@@ -49,6 +49,13 @@ import {
 import type { WorkspaceData } from '../types/finance.ts';
 import { computeSummaryOffset } from '../lib/reconciliation.ts';
 import { syncWorkspaceNotifications } from './notifications-sync.ts';
+import {
+  type AuditContext,
+  bumpHouseholdSyncVersion,
+  listAuditLogs,
+  listDeviceSessions,
+  recordAuditLog,
+} from './sync-repository.ts';
 
 const DEFAULT_CATEGORIES = [
   { name: 'Housing & Rent', type: 'expense', color: '#0F172A', monthlyLimit: '0.00' },
@@ -64,9 +71,17 @@ const DEFAULT_CATEGORIES = [
 
 export class PolicyError extends Error {
   status: number;
-  constructor(message: string, status = 403) {
+  code?: string;
+  serverRecord?: unknown;
+  constructor(
+    message: string,
+    status = 403,
+    options?: { code?: string; serverRecord?: unknown }
+  ) {
     super(message);
     this.status = status;
+    this.code = options?.code;
+    this.serverRecord = options?.serverRecord;
   }
 }
 
@@ -279,6 +294,8 @@ export async function getWorkspaceData(
       templateRows,
       dailyCheckinRows,
       weeklyReconciliationRows,
+      deviceRows,
+      auditLogRows,
     ] = await Promise.all([
       allAccessibleHouseholdIds.length > 0
         ? db
@@ -429,6 +446,8 @@ export async function getWorkspaceData(
           )
         )
         .orderBy(desc(weeklyReconciliations.weekEnd), desc(weeklyReconciliations.id)),
+      listDeviceSessions(uid),
+      listAuditLogs(householdId, uid, 40),
     ]);
 
     const workspaceMap = new Map(workspaceRows.map((h) => [h.id, h]));
@@ -519,6 +538,8 @@ export async function getWorkspaceData(
       transactionTemplates: visibleTemplates,
       dailyCheckins: dailyCheckinRows,
       weeklyReconciliations: weeklyReconciliationRows,
+      devices: deviceRows,
+      auditLogs: auditLogRows,
     };
   } catch (error) {
     if (error instanceof PolicyError) throw error;
@@ -853,7 +874,8 @@ export async function createAccount(
     currency: string;
     isShared: boolean;
     encryptedNotes?: string | null;
-  }
+  },
+  audit?: AuditContext
 ) {
   try {
     const ctx = await getOrCreateUserAndWorkspace(uid, email, undefined, householdId);
@@ -861,24 +883,39 @@ export async function createAccount(
       throw new PolicyError('Your role does not permit creating accounts.');
     }
 
-    const [created] = await db
-      .insert(accounts)
-      .values({
-        householdId: ctx.householdId,
-        ownerUid: uid,
-        name: input.name.trim(),
-        institution: input.institution.trim(),
-        type: input.type,
-        connectionSource: 'manual',
-        mask: (input.mask || '0000').slice(-4).padStart(4, '0'),
-        balance: toMoneyString(input.balance),
-        currency: input.currency || 'RWF',
-        isShared: Boolean(input.isShared), // Private by default when false
-        encryptedNotes: input.encryptedNotes ?? null,
-      })
-      .returning();
+    return await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(accounts)
+        .values({
+          householdId: ctx.householdId,
+          ownerUid: uid,
+          name: input.name.trim(),
+          institution: input.institution.trim(),
+          type: input.type,
+          connectionSource: 'manual',
+          mask: (input.mask || '0000').slice(-4).padStart(4, '0'),
+          balance: toMoneyString(input.balance),
+          currency: input.currency || 'RWF',
+          isShared: Boolean(input.isShared), // Private by default when false
+          encryptedNotes: input.encryptedNotes ?? null,
+        })
+        .returning();
 
-    return created;
+      await bumpHouseholdSyncVersion(tx, ctx.householdId);
+      await recordAuditLog(tx, {
+        householdId: ctx.householdId,
+        actorUid: uid,
+        deviceId: audit?.deviceId,
+        platform: audit?.platform,
+        entityType: 'account',
+        entityId: created.id,
+        action: 'create',
+        summary: `Created account "${created.name}" (${created.currency} ${created.balance})`,
+        after: { id: created.id, name: created.name, balance: created.balance, currency: created.currency },
+      });
+
+      return created;
+    });
   } catch (error) {
     if (error instanceof PolicyError) throw error;
     console.error('Database error in createAccount:', error);
@@ -897,41 +934,73 @@ export async function updateAccount(
     balance?: number;
     isShared?: boolean;
     encryptedNotes?: string | null;
-  }
+    expectedVersion?: number;
+  },
+  audit?: AuditContext
 ) {
   try {
     const ctx = await getOrCreateUserAndWorkspace(uid, email, undefined, householdId);
-    const existing = await db
-      .select()
-      .from(accounts)
-      .where(and(eq(accounts.id, accountId), eq(accounts.householdId, ctx.householdId)))
-      .limit(1);
+    return await db.transaction(async (tx) => {
+      const existing = await tx
+        .select()
+        .from(accounts)
+        .where(and(eq(accounts.id, accountId), eq(accounts.householdId, ctx.householdId)))
+        .limit(1);
 
-    if (!existing[0] || !canAccessAccount(existing[0], uid)) {
-      throw new PolicyError('Account not found or inaccessible.', 404);
-    }
+      if (!existing[0] || !canAccessAccount(existing[0], uid)) {
+        throw new PolicyError('Account not found or inaccessible.', 404);
+      }
 
-    if (
-      existing[0].ownerUid !== uid &&
-      !hasPermission(ctx.role, 'accounts:manage_shared')
-    ) {
-      throw new PolicyError('You do not have permission to edit this shared account.');
-    }
+      if (
+        existing[0].ownerUid !== uid &&
+        !hasPermission(ctx.role, 'accounts:manage_shared')
+      ) {
+        throw new PolicyError('You do not have permission to edit this shared account.');
+      }
 
-    const setValues: Partial<typeof accounts.$inferInsert> = { updatedAt: new Date() };
-    if (updates.name !== undefined) setValues.name = updates.name.trim();
-    if (updates.institution !== undefined) setValues.institution = updates.institution.trim();
-    if (updates.balance !== undefined) setValues.balance = toMoneyString(updates.balance);
-    if (updates.isShared !== undefined) setValues.isShared = updates.isShared;
-    if (updates.encryptedNotes !== undefined) setValues.encryptedNotes = updates.encryptedNotes;
+      if (
+        updates.expectedVersion !== undefined &&
+        existing[0].version !== updates.expectedVersion
+      ) {
+        throw new PolicyError(
+          'This account was modified on another device. Latest data has been loaded.',
+          409,
+          { code: 'VERSION_CONFLICT', serverRecord: existing[0] }
+        );
+      }
 
-    const [updated] = await db
-      .update(accounts)
-      .set(setValues)
-      .where(and(eq(accounts.id, accountId), eq(accounts.householdId, ctx.householdId)))
-      .returning();
+      const setValues: Record<string, unknown> = {
+        updatedAt: new Date(),
+        version: sql`${accounts.version} + 1`,
+      };
+      if (updates.name !== undefined) setValues.name = updates.name.trim();
+      if (updates.institution !== undefined) setValues.institution = updates.institution.trim();
+      if (updates.balance !== undefined) setValues.balance = toMoneyString(updates.balance);
+      if (updates.isShared !== undefined) setValues.isShared = updates.isShared;
+      if (updates.encryptedNotes !== undefined) setValues.encryptedNotes = updates.encryptedNotes;
 
-    return updated;
+      const [updated] = await tx
+        .update(accounts)
+        .set(setValues)
+        .where(and(eq(accounts.id, accountId), eq(accounts.householdId, ctx.householdId)))
+        .returning();
+
+      await bumpHouseholdSyncVersion(tx, ctx.householdId);
+      await recordAuditLog(tx, {
+        householdId: ctx.householdId,
+        actorUid: uid,
+        deviceId: audit?.deviceId,
+        platform: audit?.platform,
+        entityType: 'account',
+        entityId: updated.id,
+        action: 'update',
+        summary: `Updated account "${updated.name}"`,
+        before: { name: existing[0].name, balance: existing[0].balance, version: existing[0].version },
+        after: { name: updated.name, balance: updated.balance, version: updated.version },
+      });
+
+      return updated;
+    });
   } catch (error) {
     if (error instanceof PolicyError) throw error;
     console.error('Database error in updateAccount:', error);
@@ -943,32 +1012,48 @@ export async function deleteAccount(
   uid: string,
   email: string,
   householdId: number | undefined,
-  accountId: number
+  accountId: number,
+  audit?: AuditContext
 ) {
   try {
     const ctx = await getOrCreateUserAndWorkspace(uid, email, undefined, householdId);
-    const existing = await db
-      .select()
-      .from(accounts)
-      .where(and(eq(accounts.id, accountId), eq(accounts.householdId, ctx.householdId)))
-      .limit(1);
+    return await db.transaction(async (tx) => {
+      const existing = await tx
+        .select()
+        .from(accounts)
+        .where(and(eq(accounts.id, accountId), eq(accounts.householdId, ctx.householdId)))
+        .limit(1);
 
-    if (!existing[0] || !canAccessAccount(existing[0], uid)) {
-      throw new PolicyError('Account not found or inaccessible.', 404);
-    }
+      if (!existing[0] || !canAccessAccount(existing[0], uid)) {
+        throw new PolicyError('Account not found or inaccessible.', 404);
+      }
 
-    if (
-      existing[0].ownerUid !== uid &&
-      !hasPermission(ctx.role, 'accounts:manage_shared')
-    ) {
-      throw new PolicyError('You do not have permission to delete this account.');
-    }
+      if (
+        existing[0].ownerUid !== uid &&
+        !hasPermission(ctx.role, 'accounts:manage_shared')
+      ) {
+        throw new PolicyError('You do not have permission to delete this account.');
+      }
 
-    await db
-      .delete(accounts)
-      .where(and(eq(accounts.id, accountId), eq(accounts.householdId, ctx.householdId)));
+      await tx
+        .delete(accounts)
+        .where(and(eq(accounts.id, accountId), eq(accounts.householdId, ctx.householdId)));
 
-    return { deleted: true };
+      await bumpHouseholdSyncVersion(tx, ctx.householdId);
+      await recordAuditLog(tx, {
+        householdId: ctx.householdId,
+        actorUid: uid,
+        deviceId: audit?.deviceId,
+        platform: audit?.platform,
+        entityType: 'account',
+        entityId: accountId,
+        action: 'delete',
+        summary: `Deleted account "${existing[0].name}"`,
+        before: { id: existing[0].id, name: existing[0].name, balance: existing[0].balance },
+      });
+
+      return { deleted: true };
+    });
   } catch (error) {
     if (error instanceof PolicyError) throw error;
     console.error('Database error in deleteAccount:', error);
@@ -1127,7 +1212,8 @@ export async function createTransaction(
     summaryStartDate?: string | null;
     summaryEndDate?: string | null;
     deductFromSummaryId?: number | null;
-  }
+  },
+  audit?: AuditContext
 ) {
   try {
     const ctx = await getOrCreateUserAndWorkspace(uid, email, undefined, householdId);
@@ -1182,6 +1268,7 @@ export async function createTransaction(
             .update(accounts)
             .set({
               balance: toMoneyString(parseMoney(acc.balance) + fromDelta),
+              version: sql`${accounts.version} + 1`,
               updatedAt: new Date(),
             })
             .where(eq(accounts.id, acc.id));
@@ -1190,6 +1277,7 @@ export async function createTransaction(
             .update(accounts)
             .set({
               balance: toMoneyString(parseMoney(toAcc.balance) + toDelta),
+              version: sql`${accounts.version} + 1`,
               updatedAt: new Date(),
             })
             .where(eq(accounts.id, toAcc.id));
@@ -1242,6 +1330,19 @@ export async function createTransaction(
           isRecurring: Boolean(input.isRecurring),
           recurrenceInterval: input.recurrenceInterval ?? null,
           notes: cleanNotes ? `${cleanNotes} · ← ${acc.name}` : `← ${acc.name}`,
+        });
+
+        await bumpHouseholdSyncVersion(tx, ctx.householdId);
+        await recordAuditLog(tx, {
+          householdId: ctx.householdId,
+          actorUid: uid,
+          deviceId: audit?.deviceId,
+          platform: audit?.platform,
+          entityType: 'transaction',
+          entityId: outgoing.id,
+          action: 'create',
+          summary: `Transfer "${outgoing.merchant}" (${outgoing.amount})`,
+          after: { id: outgoing.id, type: outgoing.type, amount: outgoing.amount, status: outgoing.status },
         });
 
         return outgoing;
@@ -1313,7 +1414,11 @@ export async function createTransaction(
 
         await tx
           .update(accounts)
-          .set({ balance: toMoneyString(nextBalance), updatedAt: new Date() })
+          .set({
+            balance: toMoneyString(nextBalance),
+            version: sql`${accounts.version} + 1`,
+            updatedAt: new Date(),
+          })
           .where(eq(accounts.id, acc.id));
       }
 
@@ -1352,6 +1457,19 @@ export async function createTransaction(
         })
         .returning();
 
+      await bumpHouseholdSyncVersion(tx, ctx.householdId);
+      await recordAuditLog(tx, {
+        householdId: ctx.householdId,
+        actorUid: uid,
+        deviceId: audit?.deviceId,
+        platform: audit?.platform,
+        entityType: 'transaction',
+        entityId: created.id,
+        action: 'create',
+        summary: `Recorded ${created.type} "${created.merchant}" (${created.amount})`,
+        after: { id: created.id, type: created.type, amount: created.amount, status: created.status },
+      });
+
       return created;
     });
   } catch (error) {
@@ -1379,7 +1497,9 @@ export async function updateTransaction(
     isRecurring?: boolean;
     recurrenceInterval?: string | null;
     notes?: string | null;
-  }
+    expectedVersion?: number;
+  },
+  audit?: AuditContext
 ) {
   try {
     const ctx = await getOrCreateUserAndWorkspace(uid, email, undefined, householdId);
@@ -1405,6 +1525,17 @@ export async function updateTransaction(
         !hasPermission(ctx.role, 'transactions:manage_any')
       ) {
         throw new PolicyError('You can only edit your own transactions.');
+      }
+
+      if (
+        input.expectedVersion !== undefined &&
+        existing.version !== input.expectedVersion
+      ) {
+        throw new PolicyError(
+          'This transaction was modified on another device. Latest data has been loaded.',
+          409,
+          { code: 'VERSION_CONFLICT', serverRecord: existing }
+        );
       }
 
       const [newAcc] = await tx
@@ -1569,6 +1700,7 @@ export async function updateTransaction(
             .update(accounts)
             .set({
               balance: toMoneyString(parseMoney(accRow.balance) + netDelta),
+              version: sql`${accounts.version} + 1`,
               updatedAt: new Date(),
             })
             .where(eq(accounts.id, accId));
@@ -1618,6 +1750,8 @@ export async function updateTransaction(
             isRecurring: Boolean(input.isRecurring),
             recurrenceInterval: input.recurrenceInterval ?? null,
             notes: cleanNotes ? `${cleanNotes} · → ${toAcc.name}` : `→ ${toAcc.name}`,
+            version: sql`${transactions.version} + 1`,
+            updatedAt: new Date(),
           })
           .where(eq(transactions.id, existing.id))
           .returning();
@@ -1641,6 +1775,20 @@ export async function updateTransaction(
           isRecurring: Boolean(input.isRecurring),
           recurrenceInterval: input.recurrenceInterval ?? null,
           notes: cleanNotes ? `${cleanNotes} · ← ${newAcc.name}` : `← ${newAcc.name}`,
+        });
+
+        await bumpHouseholdSyncVersion(tx, ctx.householdId);
+        await recordAuditLog(tx, {
+          householdId: ctx.householdId,
+          actorUid: uid,
+          deviceId: audit?.deviceId,
+          platform: audit?.platform,
+          entityType: 'transaction',
+          entityId: updatedOut.id,
+          action: 'update',
+          summary: `Updated transfer "${updatedOut.merchant}" (${updatedOut.amount})`,
+          before: { amount: existing.amount, merchant: existing.merchant, version: existing.version },
+          after: { amount: updatedOut.amount, merchant: updatedOut.merchant, version: updatedOut.version },
         });
 
         return updatedOut;
@@ -1668,6 +1816,8 @@ export async function updateTransaction(
           notes: cleanNotes || null,
           deductedFromSummaryId: null,
           absorbedSummaryAmount: null,
+          version: sql`${transactions.version} + 1`,
+          updatedAt: new Date(),
           ...(existing.isSummarized
             ? {
                 summaryOriginalAmount: toMoneyString(
@@ -1678,6 +1828,20 @@ export async function updateTransaction(
         })
         .where(eq(transactions.id, existing.id))
         .returning();
+
+      await bumpHouseholdSyncVersion(tx, ctx.householdId);
+      await recordAuditLog(tx, {
+        householdId: ctx.householdId,
+        actorUid: uid,
+        deviceId: audit?.deviceId,
+        platform: audit?.platform,
+        entityType: 'transaction',
+        entityId: updated.id,
+        action: 'update',
+        summary: `Edited ${updated.type} "${updated.merchant}" (${existing.amount} -> ${updated.amount})`,
+        before: { amount: existing.amount, merchant: existing.merchant, status: existing.status, version: existing.version },
+        after: { amount: updated.amount, merchant: updated.merchant, status: updated.status, version: updated.version },
+      });
 
       return updated;
     });
@@ -1692,7 +1856,9 @@ export async function deleteTransaction(
   uid: string,
   email: string,
   householdId: number | undefined,
-  txId: number
+  txId: number,
+  options?: { expectedVersion?: number },
+  audit?: AuditContext
 ) {
   try {
     const ctx = await getOrCreateUserAndWorkspace(uid, email, undefined, householdId);
@@ -1718,6 +1884,17 @@ export async function deleteTransaction(
         !hasPermission(ctx.role, 'transactions:manage_any')
       ) {
         throw new PolicyError('You can only delete your own transactions.');
+      }
+
+      if (
+        options?.expectedVersion !== undefined &&
+        existing.version !== options.expectedVersion
+      ) {
+        throw new PolicyError(
+          'This transaction was modified on another device. Latest data has been loaded.',
+          409,
+          { code: 'VERSION_CONFLICT', serverRecord: existing }
+        );
       }
 
       if (existing.type === 'transfer' && existing.transferGroupId) {
@@ -1766,6 +1943,18 @@ export async function deleteTransaction(
               eq(transactions.householdId, ctx.householdId)
             )
           );
+        await bumpHouseholdSyncVersion(tx, ctx.householdId);
+        await recordAuditLog(tx, {
+          householdId: ctx.householdId,
+          actorUid: uid,
+          deviceId: audit?.deviceId,
+          platform: audit?.platform,
+          entityType: 'transaction',
+          entityId: txId,
+          action: 'delete',
+          summary: `Deleted transfer "${existing.merchant}" (${existing.amount})`,
+          before: { id: existing.id, amount: existing.amount, merchant: existing.merchant },
+        });
         return { deleted: true };
       }
 
@@ -1817,6 +2006,18 @@ export async function deleteTransaction(
       }
 
       await tx.delete(transactions).where(eq(transactions.id, txId));
+      await bumpHouseholdSyncVersion(tx, ctx.householdId);
+      await recordAuditLog(tx, {
+        householdId: ctx.householdId,
+        actorUid: uid,
+        deviceId: audit?.deviceId,
+        platform: audit?.platform,
+        entityType: 'transaction',
+        entityId: txId,
+        action: 'delete',
+        summary: `Deleted ${existing.type} "${existing.merchant}" (${existing.amount})`,
+        before: { id: existing.id, type: existing.type, amount: existing.amount, merchant: existing.merchant },
+      });
       return { deleted: true };
     });
   } catch (error) {
@@ -1900,10 +2101,11 @@ export async function clearPendingTransaction(
           }
           await tx
             .update(transactions)
-            .set({ status: 'cleared' })
+            .set({ status: 'cleared', version: sql`${transactions.version} + 1`, updatedAt: new Date() })
             .where(eq(transactions.id, leg.id));
         }
 
+        await bumpHouseholdSyncVersion(tx, ctx.householdId);
         const [updated] = await tx
           .select()
           .from(transactions)
@@ -1928,6 +2130,7 @@ export async function clearPendingTransaction(
           .update(accounts)
           .set({
             balance: toMoneyString(parseMoney(acc.balance) + delta),
+            version: sql`${accounts.version} + 1`,
             updatedAt: new Date(),
           })
           .where(eq(accounts.id, acc.id));
@@ -1935,10 +2138,11 @@ export async function clearPendingTransaction(
 
       const [updated] = await tx
         .update(transactions)
-        .set({ status: 'cleared' })
+        .set({ status: 'cleared', version: sql`${transactions.version} + 1`, updatedAt: new Date() })
         .where(eq(transactions.id, existing.id))
         .returning();
 
+      await bumpHouseholdSyncVersion(tx, ctx.householdId);
       return updated;
     });
   } catch (error) {
@@ -1960,7 +2164,8 @@ export async function createGoal(
     priority: string;
     scope?: string;
     linkedAccountId?: number | null;
-  }
+  },
+  audit?: AuditContext
 ) {
   try {
     const ctx = await getOrCreateUserAndWorkspace(uid, email, undefined, householdId);
@@ -1968,40 +2173,55 @@ export async function createGoal(
       throw new PolicyError('Your role does not permit creating savings goals.');
     }
 
-    let safeLinkedAccountId: number | null = null;
-    if (input.linkedAccountId) {
-      const [acc] = await db
-        .select()
-        .from(accounts)
-        .where(
-          and(
-            eq(accounts.id, input.linkedAccountId),
-            eq(accounts.householdId, ctx.householdId)
+    return await db.transaction(async (tx) => {
+      let safeLinkedAccountId: number | null = null;
+      if (input.linkedAccountId) {
+        const [acc] = await tx
+          .select()
+          .from(accounts)
+          .where(
+            and(
+              eq(accounts.id, input.linkedAccountId),
+              eq(accounts.householdId, ctx.householdId)
+            )
           )
-        )
-        .limit(1);
-      if (!acc || !canAccessAccount(acc, uid)) {
-        throw new PolicyError('Linked account not found or inaccessible.', 404);
+          .limit(1);
+        if (!acc || !canAccessAccount(acc, uid)) {
+          throw new PolicyError('Linked account not found or inaccessible.', 404);
+        }
+        safeLinkedAccountId = acc.id;
       }
-      safeLinkedAccountId = acc.id;
-    }
 
-    const [created] = await db
-      .insert(savingsGoals)
-      .values({
+      const [created] = await tx
+        .insert(savingsGoals)
+        .values({
+          householdId: ctx.householdId,
+          ownerUid: uid,
+          scope: input.scope === 'shared' ? 'shared' : 'personal',
+          title: input.title.trim(),
+          targetAmount: toMoneyString(input.targetAmount),
+          currentAmount: toMoneyString(input.currentAmount),
+          targetDate: input.targetDate,
+          priority: input.priority || 'medium',
+          linkedAccountId: safeLinkedAccountId,
+        })
+        .returning();
+
+      await bumpHouseholdSyncVersion(tx, ctx.householdId);
+      await recordAuditLog(tx, {
         householdId: ctx.householdId,
-        ownerUid: uid,
-        scope: input.scope === 'shared' ? 'shared' : 'personal',
-        title: input.title.trim(),
-        targetAmount: toMoneyString(input.targetAmount),
-        currentAmount: toMoneyString(input.currentAmount),
-        targetDate: input.targetDate,
-        priority: input.priority || 'medium',
-        linkedAccountId: safeLinkedAccountId,
-      })
-      .returning();
+        actorUid: uid,
+        deviceId: audit?.deviceId,
+        platform: audit?.platform,
+        entityType: 'goal',
+        entityId: created.id,
+        action: 'create',
+        summary: `Created savings goal "${created.title}" (target ${created.targetAmount})`,
+        after: { id: created.id, title: created.title, targetAmount: created.targetAmount },
+      });
 
-    return created;
+      return created;
+    });
   } catch (error) {
     if (error instanceof PolicyError) throw error;
     console.error('Database error in createGoal:', error);
@@ -2014,7 +2234,8 @@ export async function contributeToGoal(
   email: string,
   householdId: number | undefined,
   goalId: number,
-  amount: number
+  amount: number,
+  audit?: AuditContext
 ) {
   try {
     const ctx = await getOrCreateUserAndWorkspace(uid, email, undefined, householdId);
@@ -2022,29 +2243,49 @@ export async function contributeToGoal(
       throw new PolicyError('Your role does not permit updating savings goals.');
     }
 
-    const [existing] = await db
-      .select()
-      .from(savingsGoals)
-      .where(
-        and(
-          eq(savingsGoals.id, goalId),
-          eq(savingsGoals.householdId, ctx.householdId)
+    return await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(savingsGoals)
+        .where(
+          and(
+            eq(savingsGoals.id, goalId),
+            eq(savingsGoals.householdId, ctx.householdId)
+          )
         )
-      )
-      .limit(1);
+        .limit(1);
 
-    if (!existing || !canAccessScopedRecord(existing, uid)) {
-      throw new PolicyError('Savings goal not found.', 404);
-    }
+      if (!existing || !canAccessScopedRecord(existing, uid)) {
+        throw new PolicyError('Savings goal not found.', 404);
+      }
 
-    const nextAmount = Math.max(0, parseMoney(existing.currentAmount) + amount);
-    const [updated] = await db
-      .update(savingsGoals)
-      .set({ currentAmount: toMoneyString(nextAmount) })
-      .where(eq(savingsGoals.id, goalId))
-      .returning();
+      const nextAmount = Math.max(0, parseMoney(existing.currentAmount) + amount);
+      const [updated] = await tx
+        .update(savingsGoals)
+        .set({
+          currentAmount: toMoneyString(nextAmount),
+          version: sql`${savingsGoals.version} + 1`,
+          updatedAt: new Date(),
+        })
+        .where(eq(savingsGoals.id, goalId))
+        .returning();
 
-    return updated;
+      await bumpHouseholdSyncVersion(tx, ctx.householdId);
+      await recordAuditLog(tx, {
+        householdId: ctx.householdId,
+        actorUid: uid,
+        deviceId: audit?.deviceId,
+        platform: audit?.platform,
+        entityType: 'goal',
+        entityId: updated.id,
+        action: 'contribute',
+        summary: `Updated savings goal "${updated.title}" (${existing.currentAmount} -> ${updated.currentAmount})`,
+        before: { currentAmount: existing.currentAmount },
+        after: { currentAmount: updated.currentAmount },
+      });
+
+      return updated;
+    });
   } catch (error) {
     if (error instanceof PolicyError) throw error;
     console.error('Database error in contributeToGoal:', error);
@@ -2079,7 +2320,10 @@ export async function deleteGoal(
       throw new PolicyError('Savings goal not found.', 404);
     }
 
-    await db.delete(savingsGoals).where(eq(savingsGoals.id, goalId));
+    await db.transaction(async (tx) => {
+      await tx.delete(savingsGoals).where(eq(savingsGoals.id, goalId));
+      await bumpHouseholdSyncVersion(tx, ctx.householdId);
+    });
     return { deleted: true };
   } catch (error) {
     if (error instanceof PolicyError) throw error;
@@ -2223,6 +2467,7 @@ export async function markBillPaid(
             .update(accounts)
             .set({
               balance: toMoneyString(parseMoney(acc.balance) + delta),
+              version: sql`${accounts.version} + 1`,
               updatedAt: new Date(),
             })
             .where(eq(accounts.id, acc.id));
@@ -2248,6 +2493,7 @@ export async function markBillPaid(
         }
       }
 
+      await bumpHouseholdSyncVersion(tx, ctx.householdId);
       return updated;
     });
   } catch (error) {

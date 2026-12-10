@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, X } from 'lucide-react';
 import { SignInView } from './components/auth/SignInView';
 import { SessionCurrencyView } from './components/auth/SessionCurrencyView';
@@ -31,11 +31,21 @@ import { SettingsView } from './components/views/SettingsView';
 import { TransactionsView } from './components/views/TransactionsView';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
-import { ThemeProvider } from './context/ThemeContext';
+import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { useWorkspace } from './hooks/useWorkspace';
 import { translateRole } from './i18n';
 import { SUPPORTED_CURRENCIES } from './lib/currency';
 import { isPassphraseConfigured, lockVaultSession } from './lib/encryption';
+import {
+  attachNativeAppListeners,
+  initNativeChrome,
+  isBiometricLockOptedInSync,
+  registerAndroidBackHandler,
+  syncLocalReminders,
+  triggerHaptic,
+  updateNativeStatusBar,
+} from './lib/mobile';
+import { isLikelyOfflineError } from './lib/offline-queue';
 import { AppLanguage, NavSection, Transaction } from './types/finance';
 
 const MoPlaScWorkspace: React.FC = () => {
@@ -46,13 +56,29 @@ const MoPlaScWorkspace: React.FC = () => {
     needsSessionCurrency,
     confirmSessionCurrency,
   } = useAuth();
-  const { language, dict } = useLanguage();
+  const { resolvedTheme } = useTheme();
+  const { language, dict, tr } = useLanguage();
   const {
     data,
     loading: workspaceLoading,
     error: workspaceError,
     vaultLocked,
     setVaultLocked,
+    biometricLocked,
+    setBiometricLocked,
+    isOnline,
+    offlineDrafts,
+    syncingOffline,
+    syncStatus,
+    lastSyncedAt,
+    deviceId,
+    revokedNotice,
+    clearRevokedNotice,
+    revokeDevice,
+    queueOfflineTransaction,
+    discardOfflineDraft,
+    clearWorkspaceOfflineQueue,
+    syncOfflineDrafts,
     activeHouseholdId,
     setActiveHouseholdId,
     refresh,
@@ -87,6 +113,111 @@ const MoPlaScWorkspace: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [actionSuccess]);
 
+  const navStateRef = useRef({
+    section,
+    txModalOpen,
+    batchModalOpen,
+    newWsModalOpen,
+  });
+
+  useEffect(() => {
+    navStateRef.current = {
+      section,
+      txModalOpen,
+      batchModalOpen,
+      newWsModalOpen,
+    };
+  }, [section, txModalOpen, batchModalOpen, newWsModalOpen]);
+
+  useEffect(() => {
+    void initNativeChrome(resolvedTheme === 'dark');
+    const detachNative = attachNativeAppListeners((targetSection) => {
+      setSection(targetSection);
+    });
+    const detachBack = registerAndroidBackHandler(() => {
+      const state = navStateRef.current;
+      if (state.txModalOpen) {
+        setTxModalOpen(false);
+        setEditingTx(null);
+        return true;
+      }
+      if (state.batchModalOpen) {
+        setBatchModalOpen(false);
+        return true;
+      }
+      if (state.newWsModalOpen) {
+        setNewWsModalOpen(false);
+        return true;
+      }
+      if (state.section !== 'dashboard') {
+        setSection('dashboard');
+        return true;
+      }
+      return false;
+    });
+    return () => {
+      detachNative();
+      detachBack();
+    };
+  }, []);
+
+  useEffect(() => {
+    void updateNativeStatusBar(resolvedTheme === 'dark');
+  }, [resolvedTheme]);
+
+  useEffect(() => {
+    if (!data || vaultLocked || biometricLocked) return;
+    const upcomingCommitments: Array<{
+      id: number;
+      title: string;
+      body: string;
+      dateIso: string;
+      section: NavSection;
+    }> = [];
+
+    for (const bill of data.bills) {
+      if (!bill.isActive || !bill.nextDueDate) continue;
+      upcomingCommitments.push({
+        id: bill.id,
+        title: bill.title,
+        body: `${bill.amount} ${data.profile.currency || data.household.baseCurrency}`,
+        dateIso: bill.nextDueDate,
+        section: 'calendar',
+      });
+    }
+
+    for (const debt of data.debts) {
+      if (debt.status === 'settled' || !debt.dueDate) continue;
+      upcomingCommitments.push({
+        id: 10000 + debt.id,
+        title: debt.title,
+        body: `${debt.remainingAmount} ${debt.currency}`,
+        dateIso: debt.dueDate,
+        section: 'debts',
+      });
+    }
+
+    for (const rem of data.reminders) {
+      if (rem.status !== 'active' || !rem.reminderDate) continue;
+      upcomingCommitments.push({
+        id: 20000 + rem.id,
+        title: rem.title,
+        body: rem.notes || dict.mobile.notificationsNativeDesc,
+        dateIso: rem.reminderDate,
+        section: 'calendar',
+      });
+    }
+
+    void syncLocalReminders({
+      enabled: data.profile.smartRemindersEnabled !== false,
+      dailyCheckinEnabled: data.profile.dailyCheckinEnabled !== false,
+      dailyReminderTime: data.profile.dailyReminderTime || '20:00',
+      dailyTitle: dict.smartManual.dailyCheckinTitle,
+      dailyBody: dict.smartManual.dailyCheckinQuestion,
+      upcomingCommitments,
+    });
+  }, [data, vaultLocked, biometricLocked, dict]);
+
   if (authLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 text-sm">
@@ -96,14 +227,36 @@ const MoPlaScWorkspace: React.FC = () => {
   }
 
   if (!user) {
-    return <SignInView />;
+    return (
+      <>
+        {revokedNotice && (
+          <div
+            role="alert"
+            className="fixed top-4 left-1/2 -translate-x-1/2 z-50 max-w-md w-[calc(100%-2rem)] flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950 text-xs font-medium text-amber-900 dark:text-amber-200 shadow-lg"
+          >
+            <span>{dict.sync.deviceRevokedNotice}</span>
+            <button
+              type="button"
+              onClick={clearRevokedNotice}
+              aria-label={dict.common.dismiss}
+              className="p-1 rounded hover:bg-amber-100 dark:hover:bg-amber-900 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+        <SignInView />
+      </>
+    );
   }
 
-  if (vaultLocked) {
+  if (vaultLocked || biometricLocked) {
     return (
       <VaultLockView
+        requirePassphrase={vaultLocked}
         onUnlocked={() => {
           setVaultLocked(false);
+          setBiometricLocked(false);
           refresh();
         }}
       />
@@ -293,12 +446,38 @@ const MoPlaScWorkspace: React.FC = () => {
         setRecordRepaymentSignal((s) => s + 1);
       }}
       isPassphraseProtected={isPassphraseConfigured(user.uid)}
+      isLockEnabled={isPassphraseConfigured(user.uid) || isBiometricLockOptedInSync(user.uid)}
       onLockVault={() => {
-        lockVaultSession(user.uid);
-        setVaultLocked(true);
+        if (isPassphraseConfigured(user.uid)) {
+          lockVaultSession(user.uid);
+          setVaultLocked(true);
+        }
+        if (isBiometricLockOptedInSync(user.uid)) {
+          setBiometricLocked(true);
+        }
       }}
       onSignOut={logout}
       onChangeLanguage={handlePersistLanguage}
+      isOnline={isOnline}
+      offlineDrafts={offlineDrafts}
+      syncingOffline={syncingOffline}
+      onSyncOfflineDrafts={async () => {
+        const res = await syncOfflineDrafts();
+        if (res.syncedCount > 0) {
+          setActionError(null);
+          setActionSuccess(
+            tr(dict.mobile.offlineSyncSuccessToast, { count: res.syncedCount })
+          );
+          void triggerHaptic('success');
+        } else if (res.failedCount > 0) {
+          setActionError(
+            tr(dict.mobile.offlineSyncFailToast, { count: res.failedCount })
+          );
+        }
+      }}
+      onDiscardOfflineDraft={discardOfflineDraft}
+      syncStatus={syncStatus}
+      lastSyncedAt={lastSyncedAt}
     >
       {(actionError || workspaceError) && (
         <div className="mb-5 flex items-center justify-between gap-3 px-4 py-3 rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-800 dark:text-rose-300 print:hidden">
@@ -814,7 +993,22 @@ const MoPlaScWorkspace: React.FC = () => {
             setActiveHouseholdId(restored.id);
             await refresh(restored.id);
           }}
-          onLockVault={() => setVaultLocked(true)}
+          onLockVault={() => {
+            if (isPassphraseConfigured(user.uid)) {
+              setVaultLocked(true);
+            }
+            if (isBiometricLockOptedInSync(user.uid)) {
+              setBiometricLocked(true);
+            }
+          }}
+          onClearOfflineQueue={clearWorkspaceOfflineQueue}
+          currentDeviceId={deviceId}
+          onRevokeDevice={async (targetDeviceId) => {
+            await runAction(
+              () => revokeDevice(targetDeviceId),
+              dict.sync.deviceRevokedToast
+            );
+          }}
         />
       )}
 
@@ -834,17 +1028,38 @@ const MoPlaScWorkspace: React.FC = () => {
         initialAccountId={txModalInitialAccountId}
         initialTransaction={editingTx}
         allTransactions={data.transactions}
+        onVersionConflict={() => refresh(undefined, true)}
         onSubmit={async (payload, editingId) => {
           if (editingId) {
             await runAction(
               () => mutate(`/api/transactions/${editingId}`, 'PATCH', payload),
               dict.toast.txUpdated
             );
+            void triggerHaptic('success');
           } else {
-            await runAction(
-              () => mutate('/api/transactions', 'POST', payload),
-              dict.toast.txSaved
-            );
+            if (!isOnline) {
+              await queueOfflineTransaction(payload);
+              setActionError(null);
+              setActionSuccess(dict.mobile.savedOfflineToast);
+              void triggerHaptic('success');
+              return;
+            }
+            try {
+              await runAction(
+                () => mutate('/api/transactions', 'POST', payload),
+                dict.toast.txSaved
+              );
+              void triggerHaptic('success');
+            } catch (err: unknown) {
+              if (isLikelyOfflineError(err)) {
+                await queueOfflineTransaction(payload);
+                setActionError(null);
+                setActionSuccess(dict.mobile.savedOfflineToast);
+                void triggerHaptic('success');
+                return;
+              }
+              throw err;
+            }
           }
         }}
         onSaveTemplate={async (payload) => {
@@ -875,10 +1090,44 @@ const MoPlaScWorkspace: React.FC = () => {
         initialDate={batchInitialDate}
         markDailyCheckinDate={batchInitialDate}
         onSubmitBatch={async (payload) => {
-          await runAction(
-            () => mutate('/api/transactions/batch', 'POST', payload),
-            dict.smartManual.batchSavedToast
-          );
+          const queueBatchRows = async () => {
+            for (const row of payload.rows) {
+              await queueOfflineTransaction({
+                accountId: row.accountId,
+                categoryId: row.categoryId,
+                type: row.type,
+                amount: row.amount,
+                merchant: row.merchant,
+                date: row.date,
+                status: row.status,
+                scope: row.scope,
+                isRecurring: false,
+                notes: '',
+                deductFromSummaryId: row.deductFromSummaryId ?? null,
+              });
+            }
+            setActionError(null);
+            setActionSuccess(dict.mobile.savedOfflineToast);
+            void triggerHaptic('success');
+          };
+
+          if (!isOnline) {
+            await queueBatchRows();
+            return;
+          }
+          try {
+            await runAction(
+              () => mutate('/api/transactions/batch', 'POST', payload),
+              tr(dict.smartManual.batchSavedToast, { count: payload.rows.length })
+            );
+            void triggerHaptic('success');
+          } catch (err: unknown) {
+            if (isLikelyOfflineError(err)) {
+              await queueBatchRows();
+              return;
+            }
+            throw err;
+          }
         }}
       />
 
