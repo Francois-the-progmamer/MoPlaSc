@@ -254,6 +254,7 @@ export interface TranslationDictionary {
       networkError: string;
       userDisabled: string;
       emailAuthDisabled: string;
+      unsupportedEnvironment: string;
       genericAuth: string;
     };
   };

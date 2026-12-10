@@ -266,6 +266,7 @@ export const rw: TranslationDictionary = {
       networkError: 'Habaye ikibazo cya murandasi mu gihe cyo kwinjira. Reba murandasi yawe wongere ugerageze.',
       userDisabled: 'Iyi konti yarahagaritswe. Nyamuneka vugana n’ubufasha.',
       emailAuthDisabled: 'Kwinjira na imeyili ntikurafungurwa kuri uyu mushinga. Koresha Google hepfo.',
+      unsupportedEnvironment: 'Kwinjira mu idirishya rishya cyangwa ububiko bwa mudasobwa birukumiriwe hano. Emerera amadirishya mashya cyangwa ufungure porogaramu mu rundi rukurikirane.',
       genericAuth: 'Kwinjira ntibishobotse ubu. Ongera ugerageze.',
     },
   },

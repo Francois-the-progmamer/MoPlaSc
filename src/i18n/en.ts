@@ -266,6 +266,7 @@ export const en: TranslationDictionary = {
       networkError: 'Network error while connecting to authentication service. Check your connection and try again.',
       userDisabled: 'This account has been disabled. Please contact support.',
       emailAuthDisabled: 'Email sign-in is not enabled on this project yet. Please use Continue with Google.',
+      unsupportedEnvironment: 'Pop-up sign-in or browser storage is restricted in this embedded view. Please allow pop-ups or open the app in a new browser tab.',
       genericAuth: 'Unable to authenticate right now. Please try again.',
     },
   },

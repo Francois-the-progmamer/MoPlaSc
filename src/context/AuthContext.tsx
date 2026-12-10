@@ -11,7 +11,12 @@ import {
   updateProfile,
   User,
 } from 'firebase/auth';
-import { auth, googleAuthProvider, isCapacitorNative } from '../lib/firebase';
+import {
+  auth,
+  browserPopupRedirectResolver,
+  googleAuthProvider,
+  isCapacitorNative,
+} from '../lib/firebase';
 import { normalizeCurrencyCode } from '../lib/currency';
 
 export type AuthErrorCode =
@@ -27,9 +32,11 @@ export type AuthErrorCode =
   | 'networkError'
   | 'userDisabled'
   | 'emailAuthDisabled'
+  | 'unsupportedEnvironment'
   | 'genericAuth';
 
 const SESSION_CURRENCY_PREFIX = 'moplasc_session_currency_';
+const REDIRECT_PENDING_KEY = 'moplasc_pending_redirect_auth';
 
 function getStoredSessionCurrency(uid: string): string | null {
   try {
@@ -67,6 +74,26 @@ function clearStoredSessionCurrencies(): void {
   }
 }
 
+function hasPendingRedirectFlag(): boolean {
+  try {
+    return sessionStorage.getItem(REDIRECT_PENDING_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setPendingRedirectFlag(active: boolean): void {
+  try {
+    if (active) {
+      sessionStorage.setItem(REDIRECT_PENDING_KEY, '1');
+    } else {
+      sessionStorage.removeItem(REDIRECT_PENDING_KEY);
+    }
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
 interface AuthContextValue {
   user: User | null;
   loading: boolean;
@@ -85,11 +112,14 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function extractFirebaseErrorCode(err: unknown): string {
+  return typeof err === 'object' && err !== null && 'code' in err
+    ? String((err as { code?: unknown }).code)
+    : '';
+}
+
 function mapFirebaseAuthCode(err: unknown): AuthErrorCode {
-  const code =
-    typeof err === 'object' && err !== null && 'code' in err
-      ? String((err as { code?: unknown }).code)
-      : '';
+  const code = extractFirebaseErrorCode(err);
 
   switch (code) {
     case 'auth/invalid-email':
@@ -102,6 +132,7 @@ function mapFirebaseAuthCode(err: unknown): AuthErrorCode {
     case 'auth/user-not-found':
       return 'wrongCredentials';
     case 'auth/email-already-in-use':
+    case 'auth/credential-already-in-use':
       return 'emailInUse';
     case 'auth/weak-password':
       return 'weakPassword';
@@ -109,6 +140,7 @@ function mapFirebaseAuthCode(err: unknown): AuthErrorCode {
       return 'tooManyRequests';
     case 'auth/popup-closed-by-user':
     case 'auth/cancelled-popup-request':
+    case 'auth/redirect-cancelled-by-user':
       return 'popupClosed';
     case 'auth/popup-blocked':
       return 'popupBlocked';
@@ -119,8 +151,15 @@ function mapFirebaseAuthCode(err: unknown): AuthErrorCode {
     case 'auth/user-disabled':
       return 'userDisabled';
     case 'auth/operation-not-allowed':
+    case 'auth/admin-restricted-operation':
       return 'emailAuthDisabled';
+    case 'auth/operation-not-supported-in-this-environment':
+    case 'auth/web-storage-unsupported':
+      return 'unsupportedEnvironment';
     default:
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return 'networkError';
+      }
       return 'genericAuth';
   }
 }
@@ -136,18 +175,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
   const pendingSignUpRef = useRef(false);
 
   useEffect(() => {
-    void getRedirectResult(auth)
-      .then((res) => {
-        if (res?.user && !getStoredSessionCurrency(res.user.uid)) {
-          setSessionCurrency(null);
-          setNeedsSessionCurrency(true);
-        }
-      })
-      .catch((err) => {
-        if (err) {
-          setAuthErrorCode(mapFirebaseAuthCode(err));
-        }
-      });
+    const redirectPending = hasPendingRedirectFlag();
+    if (redirectPending || isCapacitorNative()) {
+      void getRedirectResult(auth, browserPopupRedirectResolver)
+        .then((res) => {
+          setPendingRedirectFlag(false);
+          if (res?.user && !getStoredSessionCurrency(res.user.uid)) {
+            setSessionCurrency(null);
+            setNeedsSessionCurrency(true);
+          }
+        })
+        .catch((err) => {
+          setPendingRedirectFlag(false);
+          const code = extractFirebaseErrorCode(err);
+          const isBenignPassiveError =
+            !redirectPending &&
+            (code === 'auth/operation-not-supported-in-this-environment' ||
+              code === 'auth/web-storage-unsupported' ||
+              code === 'auth/missing-initial-state' ||
+              code === 'auth/no-auth-event');
+          if (err && !isBenignPassiveError) {
+            setAuthErrorCode(mapFirebaseAuthCode(err));
+          }
+        });
+    }
 
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       if (pendingSignUpRef.current) {
@@ -187,25 +238,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
     clearStoredSessionCurrencies();
     setSessionCurrency(null);
     try {
-      const credential = await signInWithPopup(auth, googleAuthProvider);
+      const credential = await signInWithPopup(
+        auth,
+        googleAuthProvider,
+        browserPopupRedirectResolver
+      );
       if (credential.user && !getStoredSessionCurrency(credential.user.uid)) {
         setSessionCurrency(null);
         setNeedsSessionCurrency(true);
       }
     } catch (err: unknown) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
+      const code = extractFirebaseErrorCode(err);
       if (
         isCapacitorNative() &&
         (code === 'auth/popup-blocked' ||
           code === 'auth/operation-not-supported-in-this-environment')
       ) {
         try {
-          await signInWithRedirect(auth, googleAuthProvider);
+          setPendingRedirectFlag(true);
+          await signInWithRedirect(
+            auth,
+            googleAuthProvider,
+            browserPopupRedirectResolver
+          );
           return;
         } catch (redirectErr) {
+          setPendingRedirectFlag(false);
           setAuthErrorCode(mapFirebaseAuthCode(redirectErr));
           throw redirectErr;
         }

@@ -266,6 +266,7 @@ export const fr: TranslationDictionary = {
       networkError: 'Erreur réseau lors de la connexion au service d’authentification. Vérifiez votre connexion et réessayez.',
       userDisabled: 'Ce compte a été désactivé. Veuillez contacter le support.',
       emailAuthDisabled: 'La connexion par e-mail n’est pas encore activée sur ce projet. Utilisez Continuer avec Google.',
+      unsupportedEnvironment: 'La connexion par fenêtre contextuelle ou le stockage du navigateur est restreint ici. Autorisez les pop-ups ou ouvrez l’application dans un nouvel onglet.',
       genericAuth: 'Authentification impossible pour le moment. Veuillez réessayer.',
     },
   },
